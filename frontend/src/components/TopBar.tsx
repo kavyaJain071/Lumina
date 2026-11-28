@@ -50,6 +50,8 @@ interface TopBarProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFitScreen: () => void;
+  onActualSize: () => void;
+  onResetView: () => void;
   onToggleGrid: () => void;
   onToggleRulers: () => void;
   onToggleSnap: () => void;
@@ -186,17 +188,36 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
 
           <div style={{ width: 1, height: 18, backgroundColor: '#3f3f46', margin: '0 4px' }} />
 
-          <button style={iconBtnStyle(false)} onClick={props.onZoomOut} disabled={!doc} title="Zoom Out (-)">
+          <button style={iconBtnStyle(false)} onClick={props.onZoomOut} disabled={!doc} title="Zoom Out (Ctrl+-)">
             <ZoomOut size={15} />
           </button>
-          <span style={{ minWidth: 42, textAlign: 'center', fontSize: 11, color: '#d4d4d8' }}>
+          <span
+            data-testid="zoom-percentage"
+            style={{ minWidth: 42, textAlign: 'center', fontSize: 11, color: '#d4d4d8', fontVariantNumeric: 'tabular-nums' }}
+          >
             {doc ? `${Math.round(doc.zoom * 100)}%` : '100%'}
           </span>
-          <button style={iconBtnStyle(false)} onClick={props.onZoomIn} disabled={!doc} title="Zoom In (+)">
+          <button style={iconBtnStyle(false)} onClick={props.onZoomIn} disabled={!doc} title="Zoom In (Ctrl++)">
             <ZoomIn size={15} />
           </button>
           <button style={iconBtnStyle(false)} onClick={props.onFitScreen} disabled={!doc} title="Fit to Screen (Ctrl+0)">
             <Maximize2 size={14} />
+          </button>
+          <button
+            style={{ ...btnStyle, padding: '2px 6px', fontSize: 10 }}
+            onClick={props.onActualSize}
+            disabled={!doc}
+            title="Actual Size 100% (Ctrl+1)"
+          >
+            100%
+          </button>
+          <button
+            style={{ ...btnStyle, padding: '2px 6px', fontSize: 10 }}
+            onClick={props.onResetView}
+            disabled={!doc}
+            title="Reset View"
+          >
+            Reset
           </button>
 
           <div style={{ width: 1, height: 18, backgroundColor: '#3f3f46', margin: '0 4px' }} />

@@ -18,6 +18,12 @@ import {
 } from './engine/projectSerializer';
 import { invertSelection, selectAllMask } from './engine/selection';
 import {
+  actualSizeViewport,
+  fitToScreenViewport,
+  isEditableElement,
+  zoomAtCenter,
+} from './engine/viewport';
+import {
   BasicAdjustments,
   BlendMode,
   BrushSettings,
@@ -262,11 +268,36 @@ export default function App() {
     return () => clearInterval(timer);
   }, [activeDoc]);
 
+  const handleFitScreen = useCallback(() => {
+    if (!activeDoc) return;
+    const el = document.querySelector('[data-testid="canvas-viewport"]') as HTMLElement | null;
+    const vw = el?.clientWidth || 800;
+    const vh = el?.clientHeight || 600;
+    const next = fitToScreenViewport(activeDoc.width, activeDoc.height, vw, vh);
+    updateActiveDoc((d) => ({ ...d, zoom: next.zoom, panX: next.panX, panY: next.panY }));
+  }, [activeDoc, updateActiveDoc]);
+
+  const handleActualSize = useCallback(() => {
+    if (!activeDoc) return;
+    const next = actualSizeViewport();
+    updateActiveDoc((d) => ({ ...d, zoom: next.zoom, panX: next.panX, panY: next.panY }));
+  }, [activeDoc, updateActiveDoc]);
+
+  const handleZoomStep = useCallback(
+    (factor: number) => {
+      if (!activeDoc) return;
+      updateActiveDoc((d) => {
+        const next = zoomAtCenter({ zoom: d.zoom, panX: d.panX, panY: d.panY }, d.zoom * factor);
+        return { ...d, zoom: next.zoom, panX: next.panX, panY: next.panY };
+      });
+    },
+    [activeDoc, updateActiveDoc]
+  );
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') {
+      if (isEditableElement(e.target)) {
         return;
       }
 
@@ -307,9 +338,24 @@ export default function App() {
         );
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+') && activeDoc) {
+        e.preventDefault();
+        handleZoomStep(1.2);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '-' && activeDoc) {
+        e.preventDefault();
+        handleZoomStep(1 / 1.2);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === '0' && activeDoc) {
         e.preventDefault();
-        updateActiveDoc((d) => ({ ...d, zoom: 0.75, panX: 0, panY: 0 }));
+        handleFitScreen();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '1' && activeDoc) {
+        e.preventDefault();
+        handleActualSize();
         return;
       }
 
@@ -338,7 +384,18 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeDoc, backgroundColor, foregroundColor, handleRedo, handleSaveProject, handleUndo, updateActiveDoc]);
+  }, [
+    activeDoc,
+    backgroundColor,
+    foregroundColor,
+    handleActualSize,
+    handleFitScreen,
+    handleRedo,
+    handleSaveProject,
+    handleUndo,
+    handleZoomStep,
+    updateActiveDoc,
+  ]);
 
   const handleOpenImageFiles = (files: FileList) => {
     Array.from(files).forEach((file) => {
@@ -651,17 +708,11 @@ export default function App() {
         onExport={(fmt) => activeDoc && exportDocumentAsImage(activeDoc, fmt)}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onZoomIn={() =>
-          activeDoc &&
-          updateActiveDoc((d) => ({ ...d, zoom: Math.min(8, d.zoom * 1.2) }))
-        }
-        onZoomOut={() =>
-          activeDoc &&
-          updateActiveDoc((d) => ({ ...d, zoom: Math.max(0.1, d.zoom / 1.2) }))
-        }
-        onFitScreen={() =>
-          activeDoc && updateActiveDoc((d) => ({ ...d, zoom: 0.75, panX: 0, panY: 0 }))
-        }
+        onZoomIn={() => handleZoomStep(1.2)}
+        onZoomOut={() => handleZoomStep(1 / 1.2)}
+        onFitScreen={handleFitScreen}
+        onActualSize={handleActualSize}
+        onResetView={handleFitScreen}
         onToggleGrid={() =>
           activeDoc && updateActiveDoc((d) => ({ ...d, showGrid: !d.showGrid }))
         }

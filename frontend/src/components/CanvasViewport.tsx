@@ -10,6 +10,11 @@ import {
   renderSelectionOverlay,
 } from '../engine/selection';
 import { BrushSettings, DocumentTab, Point, SelectionMode, ToolId } from '../engine/types';
+import {
+  clientToImagePoint,
+  isEditableElement,
+  zoomAtViewportPoint,
+} from '../engine/viewport';
 
 export interface CropRect {
   x: number;
@@ -58,7 +63,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  const [isDragging, setIsDragging] = useState(false);
+  const [interactionMode, setInteractionMode] = useState<
+    'idle' | 'pan' | 'move-layer' | 'brush' | 'select-drag' | 'crop'
+  >('idle');
   const [spacePressed, setSpacePressed] = useState(false);
   const [dragStart, setDragStart] = useState<Point | null>(null);
   const [dragCurrent, setDragCurrent] = useState<Point | null>(null);
@@ -70,11 +77,29 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const layerOriginRef = useRef<{ x: number; y: number; lx: number; ly: number } | null>(null);
   const lastBrushPtRef = useRef<Point | null>(null);
+  const touchPointersRef = useRef<Map<number, Point>>(new Map());
+  const pinchStartRef = useRef<{ dist: number; zoom: number; panX: number; panY: number; midX: number; midY: number } | null>(null);
 
-  // Spacebar pan shortcut
+  // Keep latest viewport values in a ref for the non-passive wheel listener
+  const latestViewportRef = useRef({ zoom: doc.zoom, panX: doc.panX, panY: doc.panY });
+  latestViewportRef.current = { zoom: doc.zoom, panX: doc.panX, panY: doc.panY };
+
+  // Cleanly terminate any in-progress pointer interaction when switching tools
+  useEffect(() => {
+    setInteractionMode('idle');
+    setDragStart(null);
+    setDragCurrent(null);
+    setLassoPoints([]);
+    panOriginRef.current = null;
+    layerOriginRef.current = null;
+    lastBrushPtRef.current = null;
+  }, [activeTool]);
+
+  // Spacebar pan shortcut (ignores editable inputs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !e.repeat && (e.target as HTMLElement)?.tagName !== 'INPUT') {
+      if (e.code === 'Space' && !e.repeat && !isEditableElement(e.target)) {
+        e.preventDefault();
         setSpacePressed(true);
       }
     };
@@ -91,7 +116,41 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     };
   }, []);
 
-  // Composite document whenever layers/adjustments/masks change
+  // Non-passive wheel listener on the canvas viewport container:
+  // prevents browser page zoom (Ctrl+Wheel) & page scroll while zooming around cursor.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = el.getBoundingClientRect();
+      const vx = e.clientX - rect.left;
+      const vy = e.clientY - rect.top;
+
+      // Normalize wheel delta across mouse notches and trackpad pinch/scroll
+      const rawDelta = -e.deltaY;
+      const scaleFactor = e.ctrlKey ? Math.exp(rawDelta * 0.01) : Math.exp(rawDelta * 0.0018);
+      const current = latestViewportRef.current;
+      const next = zoomAtViewportPoint(
+        current,
+        current.zoom * scaleFactor,
+        vx,
+        vy,
+        rect.width,
+        rect.height
+      );
+      onSetZoomPan(next.zoom, next.panX, next.panY);
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [onSetZoomPan]);
+
+  // Composite document ONLY when layers, dimensions, or beforeAfter toggle change
+  // (NOT on zoom, pan, or selection changes!)
   useEffect(() => {
     const main = mainCanvasRef.current;
     if (!main) return;
@@ -106,7 +165,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const bctx = beforeCanvasRef.current.getContext('2d')!;
       compositeDocument(doc, bctx, { skipAdjustments: true });
     }
-  }, [doc]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.layers, doc.width, doc.height, doc.beforeAfter]);
 
   // Animate marching ants & overlay previews (grid, mask rubylith, selection, lasso, crop)
   useEffect(() => {
@@ -167,7 +227,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       // 4. Live Marquee / Lasso / Polygonal Lasso / Crop preview
-      if (isDragging && dragStart && dragCurrent) {
+      if ((interactionMode === 'select-drag' || interactionMode === 'crop') && dragStart && dragCurrent) {
         ctx.save();
         ctx.strokeStyle = '#60a5fa';
         ctx.lineWidth = 1.5 / doc.zoom;
@@ -262,7 +322,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [
     doc,
     activeTool,
-    isDragging,
+    interactionMode,
     dragStart,
     dragCurrent,
     lassoPoints,
@@ -273,13 +333,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   ]);
 
   const clientToDoc = (clientX: number, clientY: number): Point => {
-    const main = mainCanvasRef.current;
-    if (!main) return { x: 0, y: 0 };
-    const rect = main.getBoundingClientRect();
-    return {
-      x: ((clientX - rect.left) / rect.width) * doc.width,
-      y: ((clientY - rect.top) / rect.height) * doc.height,
-    };
+    const el = containerRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const rect = el.getBoundingClientRect();
+    return clientToImagePoint(
+      clientX,
+      clientY,
+      { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      doc.width,
+      doc.height,
+      { zoom: doc.zoom, panX: doc.panX, panY: doc.panY }
+    );
   };
 
   const snapVal = (v: number) => (doc.snapToGrid ? Math.round(v / 32) * 32 : Math.round(v));
@@ -321,15 +385,45 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointersRef.current.size === 2) {
+        const pts = Array.from(touchPointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pinchStartRef.current = {
+          dist: Math.max(1, dist),
+          zoom: doc.zoom,
+          panX: doc.panX,
+          panY: doc.panY,
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+        };
+        setInteractionMode('idle');
+        return;
+      }
+    }
+
     if (e.button === 1 || spacePressed || activeTool === 'hand') {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
       panOriginRef.current = { x: e.clientX, y: e.clientY, panX: doc.panX, panY: doc.panY };
-      setIsDragging(true);
+      setInteractionMode('pan');
       return;
     }
 
     if (activeTool === 'zoom') {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
       const factor = e.altKey ? 0.8 : 1.25;
-      onSetZoomPan(Math.max(0.1, Math.min(8, doc.zoom * factor)), doc.panX, doc.panY);
+      const next = zoomAtViewportPoint(
+        { zoom: doc.zoom, panX: doc.panX, panY: doc.panY },
+        doc.zoom * factor,
+        e.clientX - rect.left,
+        e.clientY - rect.top,
+        rect.width,
+        rect.height
+      );
+      onSetZoomPan(next.zoom, next.panX, next.panY);
       return;
     }
 
@@ -385,40 +479,69 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (activeTool === 'move') {
       const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId);
       if (activeLayer && !activeLayer.locked) {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
         layerOriginRef.current = { x: pt.x, y: pt.y, lx: activeLayer.x, ly: activeLayer.y };
-        setIsDragging(true);
+        setInteractionMode('move-layer');
       }
       return;
     }
 
     if (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'mask-brush') {
-      setIsDragging(true);
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      setInteractionMode('brush');
       applyBrushStroke(pt, true);
       return;
     }
 
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     setDragStart(pt);
     setDragCurrent(pt);
     if (activeTool === 'lasso') {
       setLassoPoints([pt]);
     }
-    setIsDragging(true);
+    setInteractionMode(activeTool === 'crop' ? 'crop' : 'select-drag');
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' && touchPointersRef.current.has(e.pointerId)) {
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointersRef.current.size === 2 && pinchStartRef.current && containerRef.current) {
+        const pts = Array.from(touchPointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const rect = containerRef.current.getBoundingClientRect();
+        const scale = dist / pinchStartRef.current.dist;
+        const next = zoomAtViewportPoint(
+          {
+            zoom: pinchStartRef.current.zoom,
+            panX: pinchStartRef.current.panX + (midX - pinchStartRef.current.midX),
+            panY: pinchStartRef.current.panY + (midY - pinchStartRef.current.midY),
+          },
+          pinchStartRef.current.zoom * scale,
+          midX - rect.left,
+          midY - rect.top,
+          rect.width,
+          rect.height
+        );
+        onSetZoomPan(next.zoom, next.panX, next.panY);
+        return;
+      }
+    }
+
     const pt = clientToDoc(e.clientX, e.clientY);
     setCursorDocPos(pt);
 
-    if (!isDragging) return;
+    if (interactionMode === 'idle') return;
 
-    if (panOriginRef.current) {
+    if (interactionMode === 'pan' && panOriginRef.current) {
       const dx = e.clientX - panOriginRef.current.x;
       const dy = e.clientY - panOriginRef.current.y;
       onSetZoomPan(doc.zoom, panOriginRef.current.panX + dx, panOriginRef.current.panY + dy);
       return;
     }
 
-    if (activeTool === 'move' && layerOriginRef.current) {
+    if (interactionMode === 'move-layer' && layerOriginRef.current) {
       const dx = pt.x - layerOriginRef.current.x;
       const dy = pt.y - layerOriginRef.current.y;
       const nx = snapVal(layerOriginRef.current.lx + dx);
@@ -430,13 +553,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
-    if (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'mask-brush') {
+    if (interactionMode === 'brush') {
       applyBrushStroke(pt, false);
       return;
     }
 
     let current = pt;
-    if (activeTool === 'crop' && dragStart && cropAspect !== 'free') {
+    if (interactionMode === 'crop' && dragStart && cropAspect !== 'free') {
       const [rw, rh] = cropAspect.split(':').map(Number);
       const ratio = rw / rh;
       const w = pt.x - dragStart.x;
@@ -447,7 +570,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     setDragCurrent(current);
     if (activeTool === 'lasso') {
       setLassoPoints((prev) => [...prev, current]);
-    } else if (activeTool === 'crop' && dragStart) {
+    } else if (interactionMode === 'crop' && dragStart) {
       const x = Math.max(0, Math.round(Math.min(dragStart.x, current.x)));
       const y = Math.max(0, Math.round(Math.min(dragStart.y, current.y)));
       const w = Math.min(doc.width - x, Math.round(Math.abs(current.x - dragStart.x)));
@@ -458,22 +581,34 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
-    if (!isDragging) return;
-    setIsDragging(false);
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointersRef.current.delete(e.pointerId);
+      if (touchPointersRef.current.size < 2) {
+        pinchStartRef.current = null;
+      }
+    }
 
-    if (panOriginRef.current) {
+    if (interactionMode === 'idle') return;
+    const prevMode = interactionMode;
+    setInteractionMode('idle');
+
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    if (prevMode === 'pan' && panOriginRef.current) {
       panOriginRef.current = null;
       return;
     }
 
-    if (layerOriginRef.current) {
+    if (prevMode === 'move-layer' && layerOriginRef.current) {
       layerOriginRef.current = null;
       onUpdateDoc((d) => d, 'Move Layer');
       return;
     }
 
-    if (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'mask-brush') {
+    if (prevMode === 'brush') {
       lastBrushPtRef.current = null;
       const label =
         activeTool === 'mask-brush' || editingMask
@@ -485,7 +620,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
-    if (dragStart && dragCurrent) {
+    if (prevMode === 'select-drag' && dragStart && dragCurrent) {
       if (activeTool === 'marquee-rect') {
         const mask = createRectMask(
           doc.width,
@@ -541,21 +676,25 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     setLassoPoints([]);
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || Math.abs(e.deltaY) > 0) {
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      const nextZoom = Math.max(0.1, Math.min(8, doc.zoom * factor));
-      onSetZoomPan(nextZoom, doc.panX, doc.panY);
-    }
-  };
+  const cursorStyle =
+    interactionMode === 'pan'
+      ? 'grabbing'
+      : spacePressed || activeTool === 'hand'
+        ? 'grab'
+        : activeTool === 'zoom'
+          ? 'zoom-in'
+          : activeTool === 'move'
+            ? 'move'
+            : 'crosshair';
 
   return (
     <div
       ref={containerRef}
+      data-testid="canvas-viewport"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onWheel={handleWheel}
+      onPointerCancel={handlePointerUp}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -573,7 +712,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         position: 'relative',
         overflow: 'hidden',
         backgroundColor: '#141417',
-        cursor: spacePressed || activeTool === 'hand' ? 'grab' : activeTool === 'move' ? 'move' : 'crosshair',
+        cursor: cursorStyle,
+        touchAction: 'none',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

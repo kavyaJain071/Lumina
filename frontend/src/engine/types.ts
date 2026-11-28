@@ -160,6 +160,15 @@ export interface HistoryEntry {
   snapshot: HistorySnapshot;
 }
 
+export interface AiEditOperation {
+  id: string;
+  kind: 'background-removal' | 'object-removal' | 'relight' | 'upscale' | 'custom';
+  prompt?: string;
+  enabled: boolean;
+  targetLayerId: string;
+  createdAt: number;
+}
+
 export interface DocumentTab {
   id: string;
   projectId?: string;
@@ -169,6 +178,7 @@ export interface DocumentTab {
   layers: Layer[];
   activeLayerId: string;
   selection: SelectionState | null;
+  aiOperations?: AiEditOperation[];
   history: HistoryEntry[];
   historyIndex: number;
   zoom: number;
