@@ -1,0 +1,128 @@
+from collections import OrderedDict
+import time
+import numpy as np
+import torch
+from PIL import Image
+from app.config import EMBEDDING_CACHE_SIZE, SAM_MODEL_ID
+from app.services.model_manager import model_manager
+from app.services.preprocessing import encode_mask_png_base64, hash_image
+
+
+class SegmentationService:
+    """Real SAM (Segment Anything) object segmentation with cached image embeddings."""
+
+    def __init__(self) -> None:
+        self._embedding_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
+
+    def _get_embeddings(self, img_rgb: Image.Image, cache_key: str) -> tuple[torch.Tensor, dict]:
+        sam_model, processor = model_manager.get_sam()
+        inputs = processor(images=img_rgb, return_tensors="pt")
+        original_sizes = inputs["original_sizes"]
+        reshaped_input_sizes = inputs["reshaped_input_sizes"]
+
+        if cache_key in self._embedding_cache:
+            self._embedding_cache.move_to_end(cache_key)
+            return self._embedding_cache[cache_key], {
+                "original_sizes": original_sizes,
+                "reshaped_input_sizes": reshaped_input_sizes,
+                "cacheHit": True,
+            }
+
+        pixel_values = inputs["pixel_values"].to(model_manager.device)
+        with torch.no_grad():
+            image_embeddings = sam_model.get_image_embeddings(pixel_values)
+
+        self._embedding_cache[cache_key] = image_embeddings
+        if len(self._embedding_cache) > EMBEDDING_CACHE_SIZE:
+            self._embedding_cache.popitem(last=False)
+
+        return image_embeddings, {
+            "original_sizes": original_sizes,
+            "reshaped_input_sizes": reshaped_input_sizes,
+            "cacheHit": False,
+        }
+
+    def segment(
+        self,
+        image_rgba: Image.Image,
+        points: list[list[float]] | None = None,
+        labels: list[int] | None = None,
+        box: list[float] | None = None,
+        multimask_output: bool = True,
+    ) -> dict:
+        t0 = time.perf_counter()
+        img_rgb = image_rgba.convert("RGB")
+        cache_key = hash_image(img_rgb)
+
+        sam_model, processor = model_manager.get_sam()
+        image_embeddings, meta = self._get_embeddings(img_rgb, cache_key)
+
+        input_points = [points] if points else None
+        input_labels = [labels] if labels else None
+        input_boxes = [[box]] if box else None
+
+        prompt_inputs = processor(
+            images=img_rgb,
+            input_points=input_points,
+            input_labels=input_labels,
+            input_boxes=input_boxes,
+            return_tensors="pt",
+        )
+
+        kwargs = {
+            "image_embeddings": image_embeddings,
+            "multimask_output": multimask_output,
+        }
+        if "input_points" in prompt_inputs:
+            kwargs["input_points"] = prompt_inputs["input_points"].to(model_manager.device)
+        if "input_labels" in prompt_inputs:
+            kwargs["input_labels"] = prompt_inputs["input_labels"].to(model_manager.device)
+        if "input_boxes" in prompt_inputs:
+            kwargs["input_boxes"] = prompt_inputs["input_boxes"].to(model_manager.device)
+
+        with torch.no_grad():
+            outputs = sam_model(**kwargs)
+
+        masks = processor.image_processor.post_process_masks(
+            outputs.pred_masks.cpu(),
+            meta["original_sizes"],
+            meta["reshaped_input_sizes"],
+        )[0][0]  # shape: (num_masks, H, W)
+
+        scores = outputs.iou_scores.cpu().numpy()[0][0]  # shape: (num_masks,)
+        order = np.argsort(-scores)
+
+        candidates = []
+        for idx in order:
+            m_bool = masks[int(idx)].numpy() > 0.0
+            m_u8 = (m_bool.astype(np.uint8)) * 255
+            ys, xs = np.where(m_u8 > 0)
+            bounds = (
+                {
+                    "x": int(xs.min()),
+                    "y": int(ys.min()),
+                    "width": int(xs.max() - xs.min() + 1),
+                    "height": int(ys.max() - ys.min() + 1),
+                }
+                if ys.size > 0
+                else {"x": 0, "y": 0, "width": 0, "height": 0}
+            )
+            candidates.append(
+                {
+                    "maskBase64": encode_mask_png_base64(m_u8),
+                    "confidence": round(float(scores[int(idx)]), 4),
+                    "bounds": bounds,
+                }
+            )
+
+        elapsed_ms = max(1, round((time.perf_counter() - t0) * 1000))
+        return {
+            "modelUsed": SAM_MODEL_ID,
+            "device": model_manager.device,
+            "cacheHit": meta["cacheHit"],
+            "processingTimeMs": elapsed_ms,
+            "candidates": candidates,
+        }
+
+
+segmentation_service = SegmentationService()

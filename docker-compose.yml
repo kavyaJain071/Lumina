@@ -1,4 +1,11 @@
 services:
+  ai-service:
+    build: ./ai-service
+    ports:
+      - "8000:8000"
+    volumes:
+      - ai_models_cache:/root/.cache
+
   backend:
     build: ./backend
     ports:
@@ -8,6 +15,9 @@ services:
     environment:
       - PORT=4000
       - STORAGE_DIR=/app/storage
+      - AI_SERVICE_URL=http://ai-service:8000
+    depends_on:
+      - ai-service
 
   frontend:
     build: ./frontend
@@ -15,3 +25,6 @@ services:
       - "5173:80"
     depends_on:
       - backend
+
+volumes:
+  ai_models_cache:

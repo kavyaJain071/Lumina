@@ -451,14 +451,111 @@ export interface RunSmartRemoveOptions {
   onProgress?: (pct: number, stage: string) => void;
 }
 
+export interface SamCandidate {
+  mask: Uint8Array;
+  confidence: number;
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+export interface SamSegmentationResponse {
+  modelUsed: string;
+  device: string;
+  cacheHit: boolean;
+  processingTimeMs: number;
+  candidates: SamCandidate[];
+}
+
+async function pngBase64ToMaskUint8(
+  pngBase64: string,
+  width: number,
+  height: number
+): Promise<Uint8Array> {
+  const img = new Image();
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Failed to decode SAM mask PNG'));
+    img.src = `data:image/png;base64,${pngBase64}`;
+  });
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d')!;
+  ctx.drawImage(img, 0, 0, width, height);
+  const d = ctx.getImageData(0, 0, width, height).data;
+  const out = new Uint8Array(width * height);
+  for (let i = 0, p = 0; i < out.length; i++, p += 4) {
+    out[i] = d[p];
+  }
+  return out;
+}
+
+/**
+ * Calls the real Python SAM (Segment Anything) backend via /api/ai/segment.
+ * Supports positive/negative point prompts and bounding-box prompts.
+ */
+export async function segmentWithSam(opts: {
+  layerCanvas: HTMLCanvasElement;
+  points?: { x: number; y: number; label: 1 | 0 }[];
+  box?: [number, number, number, number];
+  signal?: AbortSignal;
+}): Promise<SamSegmentationResponse> {
+  const { layerCanvas, points, box, signal } = opts;
+  const imageBase64 = layerCanvas.toDataURL('image/png');
+
+  const res = await fetch('/api/ai/segment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      imageBase64,
+      points: points?.map((p) => [p.x, p.y]),
+      labels: points?.map((p) => p.label),
+      box,
+      multimaskOutput: true,
+    }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      errBody.error ||
+        errBody.detail ||
+        `SAM segmentation failed (${res.status}). Ensure Python ai-service is running.`
+    );
+  }
+
+  const data = await res.json();
+  const candidates: SamCandidate[] = [];
+  for (const cand of data.candidates || []) {
+    const mask = await pngBase64ToMaskUint8(
+      cand.maskBase64,
+      layerCanvas.width,
+      layerCanvas.height
+    );
+    candidates.push({
+      mask,
+      confidence: cand.confidence,
+      bounds: cand.bounds,
+    });
+  }
+
+  return {
+    modelUsed: data.modelUsed,
+    device: data.device,
+    cacheHit: Boolean(data.cacheHit),
+    processingTimeMs: data.processingTimeMs,
+    candidates,
+  };
+}
+
 export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promise<AiEditOperation> {
-  const { layerCanvas, selection, mode, dilation, feather, includeShadow, variantCount, signal, onProgress } = opts;
+  const { layerCanvas, selection, mode, dilation, feather, includeShadow, signal, onProgress } = opts;
   const docW = layerCanvas.width;
   const docH = layerCanvas.height;
   const lctx = layerCanvas.getContext('2d')!;
   const fullImg = lctx.getImageData(0, 0, docW, docH);
 
-  onProgress?.(10, 'Preparing mask...');
+  onProgress?.(15, 'Preparing mask...');
   let preparedMask: Uint8Array = new Uint8Array(selection.mask);
   if (dilation !== 0) {
     preparedMask = morphMask(preparedMask, docW, docH, dilation);
@@ -475,35 +572,21 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
     throw new Error(validation.error || 'Invalid mask');
   }
 
-  // Compute padded bounding box for cropped-region processing
-  let minX = docW;
-  let minY = docH;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < docH; y++) {
-    for (let x = 0; x < docW; x++) {
-      if (preparedMask[y * docW + x] > 0) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
+  // Encode full image & prepared mask as PNG base64 for real LaMa backend inference
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = docW;
+  maskCanvas.height = docH;
+  const mctx = maskCanvas.getContext('2d')!;
+  const mImg = mctx.createImageData(docW, docH);
+  for (let i = 0; i < preparedMask.length; i++) {
+    const v = preparedMask[i];
+    const p = i * 4;
+    mImg.data[p] = v;
+    mImg.data[p + 1] = v;
+    mImg.data[p + 2] = v;
+    mImg.data[p + 3] = 255;
   }
-
-  const pad = 24;
-  const rx = Math.max(0, minX - pad);
-  const ry = Math.max(0, minY - pad);
-  const rw = Math.min(docW - rx, maxX - minX + 1 + pad * 2);
-  const rh = Math.min(docH - ry, maxY - minY + 1 + pad * 2);
-
-  const cropImg = lctx.getImageData(rx, ry, rw, rh);
-  const cropMask = new Uint8Array(rw * rh);
-  for (let y = 0; y < rh; y++) {
-    for (let x = 0; x < rw; x++) {
-      cropMask[y * rw + x] = preparedMask[(ry + y) * docW + (rx + x)];
-    }
-  }
+  mctx.putImageData(mImg, 0, 0);
 
   if (signal?.aborted) {
     throw new DOMException('Smart Remove cancelled', 'AbortError');
@@ -511,100 +594,77 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
 
   const baseSeed = Math.floor(Math.random() * 1_000_000);
   const t0 = performance.now();
-  onProgress?.(35, `Running ${mode} inpainting...`);
+  onProgress?.(45, 'Running LaMa inpainting model...');
 
-  let variants: AiInpaintVariant[] = [];
-  let inpaintingModel = 'LaMa-CPU-PatchDiffusion (Local Fallback)';
-  let isGenerative = false;
-  let footprint = '~0.002 g CO2eq (Local CPU)';
+  const res = await fetch('/api/ai/inpaint', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      imageBase64: layerCanvas.toDataURL('image/png'),
+      maskBase64: maskCanvas.toDataURL('image/png'),
+      dilation: 0,
+      feather: 0,
+    }),
+  });
 
-  try {
-    const res = await fetch('/api/ai/inpaint', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        width: rw,
-        height: rh,
-        mode,
-        seed: baseSeed,
-        variantCount,
-        rgbaBase64: uint8ToBase64(cropImg.data),
-        maskBase64: uint8ToBase64(cropMask),
-      }),
-    });
-
-    if (res.ok) {
-      const json = await res.json();
-      inpaintingModel = json.modelUsed || inpaintingModel;
-      isGenerative = Boolean(json.isGenerative);
-      footprint = json.aiFootprintEstimate || footprint;
-      variants = (json.variants as { seed: number; rgbaBase64: string }[]).map((v, idx) => {
-        const bytes = base64ToUint8(v.rgbaBase64);
-        const c = document.createElement('canvas');
-        c.width = rw;
-        c.height = rh;
-        const imgData = new ImageData(new Uint8ClampedArray(bytes), rw, rh);
-        c.getContext('2d')!.putImageData(imgData, 0, 0);
-        return {
-          id: crypto.randomUUID(),
-          seed: v.seed,
-          patchCanvas: c,
-          label: `Variant ${idx + 1}`,
-        };
-      });
-    } else {
-      throw new Error(`Backend returned ${res.status}`);
-    }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    // Graceful local CPU fallback if backend is offline or unavailable
-    const iters = mode === 'fast' ? 18 : mode === 'balanced' ? 34 : 50;
-    for (let i = 0; i < variantCount; i++) {
-      if (signal?.aborted) throw new DOMException('Smart Remove cancelled', 'AbortError');
-      const vSeed = baseSeed + i * 7919;
-      const resultData = localInpaintRegion(cropImg.data, cropMask, rw, rh, iters, vSeed);
-      const c = document.createElement('canvas');
-      c.width = rw;
-      c.height = rh;
-      c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(resultData), rw, rh), 0, 0);
-      variants.push({
-        id: crypto.randomUUID(),
-        seed: vSeed,
-        patchCanvas: c,
-        label: `Variant ${i + 1}`,
-      });
-    }
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      errBody.error ||
+        errBody.detail ||
+        `LaMa inpainting failed (${res.status}). Ensure Python ai-service is running on port 8000.`
+    );
   }
 
+  const json = await res.json();
+  const region = json.region as { x: number; y: number; width: number; height: number };
+
+  const patchImg = new Image();
+  await new Promise<void>((resolve, reject) => {
+    patchImg.onload = () => resolve();
+    patchImg.onerror = () => reject(new Error('Failed to decode LaMa patch PNG'));
+    patchImg.src = `data:image/png;base64,${json.patchPngBase64}`;
+  });
+
+  const patchCanvas = document.createElement('canvas');
+  patchCanvas.width = region.width;
+  patchCanvas.height = region.height;
+  patchCanvas.getContext('2d')!.drawImage(patchImg, 0, 0);
+
   onProgress?.(95, 'Finalizing non-destructive edit...');
-  const processingTimeMs = Math.max(1, Math.round(performance.now() - t0));
+  const processingTimeMs = json.processingTimeMs || Math.max(1, Math.round(performance.now() - t0));
 
   return {
     id: crypto.randomUUID(),
     kind: 'smart-remove',
-    operationName: 'Smart Remove',
+    operationName: 'Smart Remove (LaMa)',
     prompt: opts.prompt,
     enabled: true,
     targetLayerId: opts.layerId,
-    region: { x: rx, y: ry, width: rw, height: rh },
+    region,
     maskData: preparedMask,
     maskPreviewUrl: createMaskPreviewDataUrl(preparedMask, docW, docH),
     maskAreaPercent: validation.areaPercent,
     segmentationMethod: opts.segmentationMethod,
     confidence: opts.confidence,
-    inpaintingModel,
+    inpaintingModel: json.modelUsed || 'LaMa (big-lama)',
     processingMode: mode,
     parameters: { dilation, feather, includeShadow },
     seed: baseSeed,
     processingTimeMs,
-    resolutionProcessed: `${rw}×${rh}px`,
-    isGenerative,
-    aiFootprintEstimate: footprint,
+    resolutionProcessed: `${region.width}×${region.height}px`,
+    isGenerative: true,
+    aiFootprintEstimate: json.aiFootprintEstimate || '~0.015 g CO2eq (Local LaMa)',
     status: 'completed',
-    variants,
+    variants: [
+      {
+        id: crypto.randomUUID(),
+        seed: baseSeed,
+        patchCanvas,
+        label: 'LaMa Output',
+      },
+    ],
     activeVariantIndex: 0,
     createdAt: Date.now(),
   };

@@ -9,7 +9,7 @@ import {
   createRectMask,
   renderSelectionOverlay,
 } from '../engine/selection';
-import { segmentObjectFromPoints } from '../engine/smartRemove';
+import { segmentWithSam } from '../engine/smartRemove';
 import { BrushSettings, DocumentTab, Point, SelectionMode, ToolId } from '../engine/types';
 import {
   clientToImagePoint,
@@ -690,26 +690,35 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         );
         onUpdateDoc((d) => ({ ...d, selection: nextSel }), 'Lasso Selection');
       } else if (activeTool === 'smart-remove') {
-        const main = mainCanvasRef.current;
-        if (main) {
-          const img = main.getContext('2d')!.getImageData(0, 0, doc.width, doc.height);
-          const pts = lassoPoints.length > 0 ? lassoPoints : [dragStart];
-          const seg = segmentObjectFromPoints(
-            img,
-            pts,
-            `${doc.activeLayerId}-${doc.width}x${doc.height}`,
-            smartRemoveSensitivity
-          );
-          const nextSel = combineSelections(
-            doc.selection,
-            seg.mask,
-            doc.width,
-            doc.height,
-            selectionMode,
-            selectionFeather
-          );
-          onSmartRemoveSegmented?.(seg.confidence, seg.method);
-          onUpdateDoc((d) => ({ ...d, selection: nextSel }), 'Smart Remove Object Selection');
+        const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (activeLayer?.canvas) {
+          const isNegative = selectionMode === 'subtract';
+          const label: 1 | 0 = isNegative ? 0 : 1;
+          const pts =
+            lassoPoints.length > 2
+              ? [
+                  { x: dragStart.x, y: dragStart.y, label },
+                  { x: dragCurrent.x, y: dragCurrent.y, label },
+                ]
+              : [{ x: dragStart.x, y: dragStart.y, label }];
+          segmentWithSam({ layerCanvas: activeLayer.canvas, points: pts })
+            .then((samRes) => {
+              const best = samRes.candidates[0];
+              if (!best) return;
+              const nextSel = combineSelections(
+                doc.selection,
+                best.mask,
+                doc.width,
+                doc.height,
+                selectionMode,
+                selectionFeather
+              );
+              onSmartRemoveSegmented?.(best.confidence, `${samRes.modelUsed} (${samRes.device})`);
+              onUpdateDoc((d) => ({ ...d, selection: nextSel }), 'SAM Object Selection');
+            })
+            .catch((err) => {
+              onSmartRemoveSegmented?.(0, `SAM Error: ${err instanceof Error ? err.message : String(err)}`);
+            });
         }
       }
     }

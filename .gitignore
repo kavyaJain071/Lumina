@@ -27,3 +27,9 @@ Thumbs.db
 # Saved projects / uploads
 backend/storage/
 backend/uploads/
+
+# Python AI service venv & caches
+ai-service/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
