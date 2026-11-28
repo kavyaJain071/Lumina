@@ -1,0 +1,1204 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { AdjustmentsPanel } from './components/AdjustmentsPanel';
+import { CanvasViewport, CropRect } from './components/CanvasViewport';
+import { ColorPanel } from './components/ColorPanel';
+import { HistoryPanel } from './components/HistoryPanel';
+import { LayersPanel } from './components/LayersPanel';
+import { LeftToolbar } from './components/LeftToolbar';
+import { NewDocModal, ProjectsModal, ProjectSummaryItem } from './components/Modals';
+import { TopBar } from './components/TopBar';
+import { cloneCanvas, compositeDocument, generateLayerThumbnail } from './engine/compositor';
+import { applyHistoryIndex, createSnapshot, pushHistory } from './engine/history';
+import { createLayerMask, invertMaskCanvas } from './engine/masking';
+import {
+  deserializeDocument,
+  exportDocumentAsImage,
+  serializeDocument,
+} from './engine/projectSerializer';
+import { invertSelection, selectAllMask } from './engine/selection';
+import {
+  BasicAdjustments,
+  BlendMode,
+  BrushSettings,
+  DEFAULT_ADJUSTMENTS,
+  DocumentTab,
+  Layer,
+  SelectionMode,
+  ToolId,
+} from './engine/types';
+
+function createStarterDocument(): DocumentTab {
+  const width = 1000;
+  const height = 660;
+
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = width;
+  bgCanvas.height = height;
+  const ctx = bgCanvas.getContext('2d')!;
+
+  // Rich procedural sunset landscape so adjustments, selections & masks are immediately demonstrable
+  const sky = ctx.createLinearGradient(0, 0, 0, height * 0.65);
+  sky.addColorStop(0, '#0f172a');
+  sky.addColorStop(0.45, '#3b2d66');
+  sky.addColorStop(0.8, '#c2593f');
+  sky.addColorStop(1, '#f59e0b');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, width, height);
+
+  // Sun glow
+  const sun = ctx.createRadialGradient(width * 0.62, height * 0.44, 10, width * 0.62, height * 0.44, 180);
+  sun.addColorStop(0, 'rgba(254,243,199,0.95)');
+  sun.addColorStop(0.3, 'rgba(251,191,36,0.5)');
+  sun.addColorStop(1, 'rgba(251,191,36,0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(0, 0, width, height);
+
+  // Distant mountain ridge
+  ctx.fillStyle = '#1e1b4b';
+  ctx.beginPath();
+  ctx.moveTo(0, height * 0.65);
+  ctx.lineTo(180, height * 0.46);
+  ctx.lineTo(360, height * 0.58);
+  ctx.lineTo(560, height * 0.42);
+  ctx.lineTo(790, height * 0.56);
+  ctx.lineTo(width, height * 0.48);
+  ctx.lineTo(width, height);
+  ctx.lineTo(0, height);
+  ctx.closePath();
+  ctx.fill();
+
+  // Foreground ridge
+  ctx.fillStyle = '#090d16';
+  ctx.beginPath();
+  ctx.moveTo(0, height * 0.76);
+  ctx.lineTo(260, height * 0.62);
+  ctx.lineTo(520, height * 0.74);
+  ctx.lineTo(820, height * 0.6);
+  ctx.lineTo(width, height * 0.72);
+  ctx.lineTo(width, height);
+  ctx.lineTo(0, height);
+  ctx.closePath();
+  ctx.fill();
+
+  const bgLayer: Layer = {
+    id: crypto.randomUUID(),
+    name: 'Background Landscape',
+    type: 'raster',
+    visible: true,
+    locked: false,
+    opacity: 100,
+    fill: 100,
+    blendMode: 'normal',
+    x: 0,
+    y: 0,
+    width,
+    height,
+    canvas: bgCanvas,
+    adjustments: { ...DEFAULT_ADJUSTMENTS },
+    parentId: null,
+  };
+  bgLayer.thumbnailUrl = generateLayerThumbnail(bgLayer);
+
+  const doc: DocumentTab = {
+    id: crypto.randomUUID(),
+    name: 'Sample Landscape.lumina',
+    width,
+    height,
+    layers: [bgLayer],
+    activeLayerId: bgLayer.id,
+    selection: null,
+    history: [],
+    historyIndex: -1,
+    zoom: 0.75,
+    panX: 0,
+    panY: 0,
+    showGrid: false,
+    showRulers: true,
+    snapToGrid: false,
+    beforeAfter: false,
+    beforeAfterSplit: 50,
+    dirty: false,
+  };
+
+  const initialSnap = createSnapshot(doc);
+  doc.history = [
+    {
+      id: crypto.randomUUID(),
+      label: 'Open Document',
+      timestamp: Date.now(),
+      snapshot: initialSnap,
+    },
+  ];
+  doc.historyIndex = 0;
+  return doc;
+}
+
+export default function App() {
+  const [tabs, setTabs] = useState<DocumentTab[]>(() => [createStarterDocument()]);
+  const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id);
+  const [activeTool, setActiveTool] = useState<ToolId>('move');
+  const [editingMask, setEditingMask] = useState(false);
+
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>('replace');
+  const [selectionFeather, setSelectionFeather] = useState(0);
+  const [wandTolerance, setWandTolerance] = useState(28);
+  const [wandContiguous, setWandContiguous] = useState(true);
+
+  const [foregroundColor, setForegroundColor] = useState('#ffffff');
+  const [backgroundColor, setBackgroundColor] = useState('#000000');
+  const [recentColors, setRecentColors] = useState<string[]>(['#ffffff', '#000000', '#3b82f6', '#f59e0b']);
+
+  const [brush, setBrush] = useState<BrushSettings>({
+    size: 28,
+    hardness: 75,
+    opacity: 100,
+    flow: 100,
+    color: '#ffffff',
+  });
+
+  const [cropAspect, setCropAspect] = useState('free');
+  const [pendingCrop, setPendingCrop] = useState<CropRect | null>(null);
+
+  const [rightTab, setRightTab] = useState<'layers' | 'adjustments' | 'history' | 'color'>('layers');
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [showProjectsModal, setShowProjectsModal] = useState(false);
+  const [savedProjects, setSavedProjects] = useState<ProjectSummaryItem[]>([]);
+  const [autosaveStatus, setAutosaveStatus] = useState('');
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const activeDoc = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+
+  // Keep brush color synced with foregroundColor
+  useEffect(() => {
+    setBrush((b) => ({ ...b, color: foregroundColor }));
+  }, [foregroundColor]);
+
+  const updateActiveDoc = useCallback(
+    (updater: (doc: DocumentTab) => DocumentTab, historyLabel?: string) => {
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== activeTabId) return t;
+          const updated = updater(t);
+          if (historyLabel) {
+            return pushHistory(updated, historyLabel);
+          }
+          return updated;
+        })
+      );
+    },
+    [activeTabId]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!activeDoc || activeDoc.historyIndex <= 0) return;
+    setTabs((prev) =>
+      prev.map((t) => (t.id === activeDoc.id ? applyHistoryIndex(t, t.historyIndex - 1) : t))
+    );
+  }, [activeDoc]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeDoc || activeDoc.historyIndex >= activeDoc.history.length - 1) return;
+    setTabs((prev) =>
+      prev.map((t) => (t.id === activeDoc.id ? applyHistoryIndex(t, t.historyIndex + 1) : t))
+    );
+  }, [activeDoc]);
+
+  const handleSaveProject = useCallback(async () => {
+    if (!activeDoc) return;
+    try {
+      setAutosaveStatus('Saving...');
+      const payload = {
+        id: activeDoc.projectId,
+        name: activeDoc.name,
+        width: activeDoc.width,
+        height: activeDoc.height,
+        document: serializeDocument(activeDoc),
+      };
+      const res = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error('Save failed');
+      const data = await res.json();
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeDoc.id ? { ...t, projectId: data.project.id, dirty: false } : t
+        )
+      );
+      setAutosaveStatus(`Saved at ${new Date().toLocaleTimeString()}`);
+    } catch {
+      setAutosaveStatus('Backend offline (local mode)');
+    }
+  }, [activeDoc]);
+
+  // Periodic autosave if project already has a backend projectId and is dirty
+  useEffect(() => {
+    const timer = setInterval(async () => {
+      if (!activeDoc || !activeDoc.projectId || !activeDoc.dirty) return;
+      try {
+        const res = await fetch(`/api/projects/${activeDoc.projectId}/autosave`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: activeDoc.name,
+            width: activeDoc.width,
+            height: activeDoc.height,
+            document: serializeDocument(activeDoc),
+          }),
+        });
+        if (res.ok) {
+          setTabs((prev) =>
+            prev.map((t) => (t.id === activeDoc.id ? { ...t, dirty: false } : t))
+          );
+          setAutosaveStatus(`Autosaved ${new Date().toLocaleTimeString()}`);
+        }
+      } catch {
+        // Ignore silent autosave failure if backend isn't running
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [activeDoc]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') {
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveProject();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && activeDoc) {
+        e.preventDefault();
+        updateActiveDoc(
+          (d) => ({ ...d, selection: selectAllMask(d.width, d.height) }),
+          'Select All'
+        );
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && activeDoc) {
+        e.preventDefault();
+        updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i' && activeDoc?.selection) {
+        e.preventDefault();
+        updateActiveDoc(
+          (d) => ({ ...d, selection: d.selection ? invertSelection(d.selection) : null }),
+          'Invert Selection'
+        );
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '0' && activeDoc) {
+        e.preventDefault();
+        updateActiveDoc((d) => ({ ...d, zoom: 0.75, panX: 0, panY: 0 }));
+        return;
+      }
+
+      const k = e.key.toLowerCase();
+      if (k === 'v') setActiveTool('move');
+      else if (k === 'm') setActiveTool(e.shiftKey ? 'marquee-ellipse' : 'marquee-rect');
+      else if (k === 'l') setActiveTool(e.shiftKey ? 'polygonal-lasso' : 'lasso');
+      else if (k === 'w') setActiveTool('magic-wand');
+      else if (k === 'b') setActiveTool('brush');
+      else if (k === 'e') setActiveTool('eraser');
+      else if (k === 'k') setActiveTool('mask-brush');
+      else if (k === 'c') setActiveTool('crop');
+      else if (k === 'i') setActiveTool('eyedropper');
+      else if (k === 'h') setActiveTool('hand');
+      else if (k === 'z') setActiveTool('zoom');
+      else if (k === 'x') {
+        setForegroundColor(backgroundColor);
+        setBackgroundColor(foregroundColor);
+      } else if (k === 'd') {
+        setForegroundColor('#ffffff');
+        setBackgroundColor('#000000');
+      } else if (k === '\\' && activeDoc) {
+        updateActiveDoc((d) => ({ ...d, beforeAfter: !d.beforeAfter }));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDoc, backgroundColor, foregroundColor, handleRedo, handleSaveProject, handleUndo, updateActiveDoc]);
+
+  const handleOpenImageFiles = (files: FileList) => {
+    Array.from(files).forEach((file) => {
+      if (!file.type.startsWith('image/')) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          canvas.getContext('2d')!.drawImage(img, 0, 0);
+
+          const layer: Layer = {
+            id: crypto.randomUUID(),
+            name: file.name,
+            type: 'raster',
+            visible: true,
+            locked: false,
+            opacity: 100,
+            fill: 100,
+            blendMode: 'normal',
+            x: 0,
+            y: 0,
+            width: img.width,
+            height: img.height,
+            canvas,
+            adjustments: { ...DEFAULT_ADJUSTMENTS },
+            parentId: null,
+          };
+          layer.thumbnailUrl = generateLayerThumbnail(layer);
+
+          if (activeDoc) {
+            updateActiveDoc(
+              (d) => ({
+                ...d,
+                layers: [layer, ...d.layers],
+                activeLayerId: layer.id,
+              }),
+              `Import ${file.name}`
+            );
+          } else {
+            const newDoc: DocumentTab = {
+              id: crypto.randomUUID(),
+              name: file.name,
+              width: img.width,
+              height: img.height,
+              layers: [layer],
+              activeLayerId: layer.id,
+              selection: null,
+              history: [],
+              historyIndex: -1,
+              zoom: Math.min(1, 700 / Math.max(img.width, img.height)),
+              panX: 0,
+              panY: 0,
+              showGrid: false,
+              showRulers: true,
+              snapToGrid: false,
+              beforeAfter: false,
+              beforeAfterSplit: 50,
+              dirty: false,
+            };
+            newDoc.history = [
+              {
+                id: crypto.randomUUID(),
+                label: `Open ${file.name}`,
+                timestamp: Date.now(),
+                snapshot: createSnapshot(newDoc),
+              },
+            ];
+            newDoc.historyIndex = 0;
+            setTabs((prev) => [...prev, newDoc]);
+            setActiveTabId(newDoc.id);
+          }
+        };
+        img.src = reader.result as string;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleCreateNewDoc = (name: string, width: number, height: number, bg: string) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    if (bg !== 'transparent') {
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    const layer: Layer = {
+      id: crypto.randomUUID(),
+      name: 'Background',
+      type: 'raster',
+      visible: true,
+      locked: false,
+      opacity: 100,
+      fill: 100,
+      blendMode: 'normal',
+      x: 0,
+      y: 0,
+      width,
+      height,
+      canvas,
+      adjustments: { ...DEFAULT_ADJUSTMENTS },
+      parentId: null,
+    };
+    layer.thumbnailUrl = generateLayerThumbnail(layer);
+
+    const newDoc: DocumentTab = {
+      id: crypto.randomUUID(),
+      name,
+      width,
+      height,
+      layers: [layer],
+      activeLayerId: layer.id,
+      selection: null,
+      history: [],
+      historyIndex: -1,
+      zoom: Math.min(1, 700 / Math.max(width, height)),
+      panX: 0,
+      panY: 0,
+      showGrid: false,
+      showRulers: true,
+      snapToGrid: false,
+      beforeAfter: false,
+      beforeAfterSplit: 50,
+      dirty: false,
+    };
+    newDoc.history = [
+      {
+        id: crypto.randomUUID(),
+        label: 'New Document',
+        timestamp: Date.now(),
+        snapshot: createSnapshot(newDoc),
+      },
+    ];
+    newDoc.historyIndex = 0;
+    setTabs((prev) => [...prev, newDoc]);
+    setActiveTabId(newDoc.id);
+    setShowNewModal(false);
+  };
+
+  const handleOpenProjectsModal = async () => {
+    try {
+      const res = await fetch('/api/projects');
+      if (res.ok) {
+        const data = await res.json();
+        setSavedProjects(data.projects || []);
+      }
+    } catch {
+      setSavedProjects([]);
+    }
+    setShowProjectsModal(true);
+  };
+
+  const handleLoadProject = async (id: string) => {
+    try {
+      const res = await fetch(`/api/projects/${id}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const loaded = await deserializeDocument(data.project.document, data.project.id);
+      loaded.history = [
+        {
+          id: crypto.randomUUID(),
+          label: 'Loaded Project',
+          timestamp: Date.now(),
+          snapshot: createSnapshot(loaded),
+        },
+      ];
+      loaded.historyIndex = 0;
+      loaded.zoom = Math.min(1, 700 / Math.max(loaded.width, loaded.height));
+      setTabs((prev) => [...prev, loaded]);
+      setActiveTabId(loaded.id);
+      setShowProjectsModal(false);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    try {
+      await fetch(`/api/projects/${id}`, { method: 'DELETE' });
+      setSavedProjects((prev) => prev.filter((p) => p.id !== id));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleApplyCrop = () => {
+    if (!activeDoc || !pendingCrop) return;
+    const { x, y, width, height } = pendingCrop;
+    updateActiveDoc((d) => {
+      const nextLayers = d.layers.map((l) => {
+        if (l.type === 'raster' && l.canvas) {
+          const cropped = document.createElement('canvas');
+          cropped.width = width;
+          cropped.height = height;
+          cropped.getContext('2d')!.drawImage(l.canvas, l.x - x, l.y - y);
+          const nextLayer: Layer = {
+            ...l,
+            x: 0,
+            y: 0,
+            width,
+            height,
+            canvas: cropped,
+          };
+          nextLayer.thumbnailUrl = generateLayerThumbnail(nextLayer);
+          return nextLayer;
+        }
+        return { ...l, width, height };
+      });
+      return {
+        ...d,
+        width,
+        height,
+        layers: nextLayers,
+        selection: null,
+      };
+    }, 'Crop Canvas');
+    setPendingCrop(null);
+  };
+
+  const handleFlipLayer = (axis: 'h' | 'v') => {
+    if (!activeDoc) return;
+    updateActiveDoc((d) => {
+      const nextLayers = d.layers.map((l) => {
+        if (l.id !== d.activeLayerId || !l.canvas) return l;
+        const c = document.createElement('canvas');
+        c.width = l.canvas.width;
+        c.height = l.canvas.height;
+        const ctx = c.getContext('2d')!;
+        ctx.save();
+        ctx.translate(axis === 'h' ? c.width : 0, axis === 'v' ? c.height : 0);
+        ctx.scale(axis === 'h' ? -1 : 1, axis === 'v' ? -1 : 1);
+        ctx.drawImage(l.canvas, 0, 0);
+        ctx.restore();
+        const nl = { ...l, canvas: c };
+        nl.thumbnailUrl = generateLayerThumbnail(nl);
+        return nl;
+      });
+      return { ...d, layers: nextLayers };
+    }, `Flip Layer ${axis === 'h' ? 'Horizontal' : 'Vertical'}`);
+  };
+
+  const handleRotateLayer90 = () => {
+    if (!activeDoc) return;
+    updateActiveDoc((d) => {
+      const nextLayers = d.layers.map((l) => {
+        if (l.id !== d.activeLayerId || !l.canvas) return l;
+        const c = document.createElement('canvas');
+        c.width = l.canvas.height;
+        c.height = l.canvas.width;
+        const ctx = c.getContext('2d')!;
+        ctx.translate(c.width / 2, c.height / 2);
+        ctx.rotate(Math.PI / 2);
+        ctx.drawImage(l.canvas, -l.canvas.width / 2, -l.canvas.height / 2);
+        const nl = { ...l, width: c.width, height: c.height, canvas: c };
+        nl.thumbnailUrl = generateLayerThumbnail(nl);
+        return nl;
+      });
+      return { ...d, layers: nextLayers };
+    }, 'Rotate Layer 90°');
+  };
+
+  const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId);
+
+  const pickColor = (hex: string) => {
+    setForegroundColor(hex);
+    setRecentColors((prev) => [hex, ...prev.filter((c) => c !== hex)].slice(0, 12));
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', overflow: 'hidden' }}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files?.length) handleOpenImageFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      <TopBar
+        doc={activeDoc}
+        activeTool={activeTool}
+        selectionMode={selectionMode}
+        onChangeSelectionMode={setSelectionMode}
+        selectionFeather={selectionFeather}
+        onChangeSelectionFeather={setSelectionFeather}
+        wandTolerance={wandTolerance}
+        onChangeWandTolerance={setWandTolerance}
+        wandContiguous={wandContiguous}
+        onChangeWandContiguous={setWandContiguous}
+        brush={brush}
+        onChangeBrush={(patch) => setBrush((b) => ({ ...b, ...patch }))}
+        cropAspect={cropAspect}
+        onChangeCropAspect={setCropAspect}
+        hasPendingCrop={Boolean(pendingCrop)}
+        onApplyCrop={handleApplyCrop}
+        onCancelCrop={() => setPendingCrop(null)}
+        onNewDoc={() => setShowNewModal(true)}
+        onOpenImage={() => fileInputRef.current?.click()}
+        onOpenProjects={handleOpenProjectsModal}
+        onSaveProject={handleSaveProject}
+        onExport={(fmt) => activeDoc && exportDocumentAsImage(activeDoc, fmt)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onZoomIn={() =>
+          activeDoc &&
+          updateActiveDoc((d) => ({ ...d, zoom: Math.min(8, d.zoom * 1.2) }))
+        }
+        onZoomOut={() =>
+          activeDoc &&
+          updateActiveDoc((d) => ({ ...d, zoom: Math.max(0.1, d.zoom / 1.2) }))
+        }
+        onFitScreen={() =>
+          activeDoc && updateActiveDoc((d) => ({ ...d, zoom: 0.75, panX: 0, panY: 0 }))
+        }
+        onToggleGrid={() =>
+          activeDoc && updateActiveDoc((d) => ({ ...d, showGrid: !d.showGrid }))
+        }
+        onToggleRulers={() =>
+          activeDoc && updateActiveDoc((d) => ({ ...d, showRulers: !d.showRulers }))
+        }
+        onToggleSnap={() =>
+          activeDoc && updateActiveDoc((d) => ({ ...d, snapToGrid: !d.snapToGrid }))
+        }
+        onToggleBeforeAfter={() =>
+          activeDoc && updateActiveDoc((d) => ({ ...d, beforeAfter: !d.beforeAfter }))
+        }
+        onToggleFullscreen={() => {
+          if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+          else document.exitFullscreen().catch(() => {});
+        }}
+        onSelectAll={() =>
+          activeDoc &&
+          updateActiveDoc((d) => ({ ...d, selection: selectAllMask(d.width, d.height) }), 'Select All')
+        }
+        onDeselect={() =>
+          activeDoc && updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect')
+        }
+        onInvertSelection={() =>
+          activeDoc?.selection &&
+          updateActiveDoc(
+            (d) => ({ ...d, selection: d.selection ? invertSelection(d.selection) : null }),
+            'Invert Selection'
+          )
+        }
+        onFlipLayer={handleFlipLayer}
+        onRotateLayer90={handleRotateLayer90}
+        autosaveStatus={autosaveStatus}
+      />
+
+      {/* Document Tabs Bar */}
+      <div
+        style={{
+          height: 28,
+          backgroundColor: '#18181b',
+          borderBottom: '1px solid #27272a',
+          display: 'flex',
+          alignItems: 'center',
+          padding: '0 8px',
+          gap: 4,
+          flexShrink: 0,
+        }}
+      >
+        {tabs.map((t) => {
+          const active = t.id === activeDoc?.id;
+          return (
+            <div
+              key={t.id}
+              onClick={() => setActiveTabId(t.id)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '3px 10px',
+                borderRadius: '4px 4px 0 0',
+                backgroundColor: active ? '#27272a' : 'transparent',
+                color: active ? '#f4f4f5' : '#71717a',
+                borderTop: active ? '2px solid #3b82f6' : '2px solid transparent',
+                cursor: 'pointer',
+                fontSize: 11,
+              }}
+            >
+              <span>
+                {t.name}
+                {t.dirty ? ' •' : ''}
+              </span>
+              {tabs.length > 1 && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const remaining = tabs.filter((x) => x.id !== t.id);
+                    setTabs(remaining);
+                    if (activeTabId === t.id && remaining[0]) setActiveTabId(remaining[0].id);
+                  }}
+                  style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', padding: 0 }}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Main Workspace */}
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+        <LeftToolbar
+          activeTool={activeTool}
+          onSelectTool={setActiveTool}
+          foregroundColor={foregroundColor}
+          backgroundColor={backgroundColor}
+          onChangeForeground={pickColor}
+          onChangeBackground={setBackgroundColor}
+          onSwapColors={() => {
+            setForegroundColor(backgroundColor);
+            setBackgroundColor(foregroundColor);
+          }}
+          onResetColors={() => {
+            setForegroundColor('#ffffff');
+            setBackgroundColor('#000000');
+          }}
+        />
+
+        {activeDoc ? (
+          <CanvasViewport
+            doc={activeDoc}
+            activeTool={activeTool}
+            editingMask={editingMask}
+            brush={brush}
+            selectionMode={selectionMode}
+            selectionFeather={selectionFeather}
+            wandTolerance={wandTolerance}
+            wandContiguous={wandContiguous}
+            cropAspect={cropAspect}
+            pendingCrop={pendingCrop}
+            onChangePendingCrop={setPendingCrop}
+            onUpdateDoc={updateActiveDoc}
+            onSetZoomPan={(zoom, panX, panY) =>
+              updateActiveDoc((d) => ({ ...d, zoom, panX, panY }))
+            }
+            onPickColor={pickColor}
+            onDropFiles={handleOpenImageFiles}
+          />
+        ) : (
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#71717a' }}>
+            Create or open an image to start editing.
+          </div>
+        )}
+
+        {/* Right Sidebar */}
+        <aside
+          style={{
+            width: 285,
+            backgroundColor: '#202024',
+            borderLeft: '1px solid #303036',
+            display: 'flex',
+            flexDirection: 'column',
+            flexShrink: 0,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              borderBottom: '1px solid #303036',
+              backgroundColor: '#1b1b1f',
+            }}
+          >
+            {(['layers', 'adjustments', 'history', 'color'] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setRightTab(tab)}
+                style={{
+                  flex: 1,
+                  padding: '8px 4px',
+                  background: rightTab === tab ? '#202024' : 'transparent',
+                  border: 'none',
+                  borderBottom: rightTab === tab ? '2px solid #3b82f6' : '2px solid transparent',
+                  color: rightTab === tab ? '#f4f4f5' : '#71717a',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  textTransform: 'capitalize',
+                  cursor: 'pointer',
+                }}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ flex: 1, overflow: 'hidden' }}>
+            {activeDoc && rightTab === 'layers' && (
+              <LayersPanel
+                doc={activeDoc}
+                editingMask={editingMask}
+                onSetEditingMask={setEditingMask}
+                onSelectLayer={(id) =>
+                  updateActiveDoc((d) => ({ ...d, activeLayerId: id }))
+                }
+                onToggleVisibility={(id) =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
+                    }),
+                    'Toggle Layer Visibility'
+                  )
+                }
+                onToggleLock={(id) =>
+                  updateActiveDoc((d) => ({
+                    ...d,
+                    layers: d.layers.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l)),
+                  }))
+                }
+                onRenameLayer={(id, name) =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) => (l.id === id ? { ...l, name } : l)),
+                    }),
+                    'Rename Layer'
+                  )
+                }
+                onChangeOpacity={(opacity) =>
+                  updateActiveDoc((d) => ({
+                    ...d,
+                    layers: d.layers.map((l) => (l.id === d.activeLayerId ? { ...l, opacity } : l)),
+                  }))
+                }
+                onChangeBlendMode={(blendMode: BlendMode) =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) => (l.id === d.activeLayerId ? { ...l, blendMode } : l)),
+                    }),
+                    `Blend Mode: ${blendMode}`
+                  )
+                }
+                onAddRasterLayer={() => {
+                  const c = document.createElement('canvas');
+                  c.width = activeDoc.width;
+                  c.height = activeDoc.height;
+                  const newLayer: Layer = {
+                    id: crypto.randomUUID(),
+                    name: `Layer ${activeDoc.layers.length + 1}`,
+                    type: 'raster',
+                    visible: true,
+                    locked: false,
+                    opacity: 100,
+                    fill: 100,
+                    blendMode: 'normal',
+                    x: 0,
+                    y: 0,
+                    width: activeDoc.width,
+                    height: activeDoc.height,
+                    canvas: c,
+                    adjustments: { ...DEFAULT_ADJUSTMENTS },
+                    parentId: null,
+                  };
+                  newLayer.thumbnailUrl = generateLayerThumbnail(newLayer);
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: [newLayer, ...d.layers],
+                      activeLayerId: newLayer.id,
+                    }),
+                    'New Raster Layer'
+                  );
+                }}
+                onAddAdjustmentLayer={() => {
+                  const adjLayer: Layer = {
+                    id: crypto.randomUUID(),
+                    name: `Adjustments ${activeDoc.layers.length + 1}`,
+                    type: 'adjustment',
+                    visible: true,
+                    locked: false,
+                    opacity: 100,
+                    fill: 100,
+                    blendMode: 'normal',
+                    x: 0,
+                    y: 0,
+                    width: activeDoc.width,
+                    height: activeDoc.height,
+                    adjustments: { ...DEFAULT_ADJUSTMENTS },
+                    parentId: null,
+                  };
+                  adjLayer.thumbnailUrl = generateLayerThumbnail(adjLayer);
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: [adjLayer, ...d.layers],
+                      activeLayerId: adjLayer.id,
+                    }),
+                    'New Adjustment Layer'
+                  );
+                  setRightTab('adjustments');
+                }}
+                onAddGroup={() => {
+                  const grp: Layer = {
+                    id: crypto.randomUUID(),
+                    name: `Group ${activeDoc.layers.length + 1}`,
+                    type: 'group',
+                    visible: true,
+                    locked: false,
+                    opacity: 100,
+                    fill: 100,
+                    blendMode: 'normal',
+                    x: 0,
+                    y: 0,
+                    width: activeDoc.width,
+                    height: activeDoc.height,
+                    adjustments: { ...DEFAULT_ADJUSTMENTS },
+                    parentId: null,
+                    expanded: true,
+                  };
+                  grp.thumbnailUrl = generateLayerThumbnail(grp);
+                  updateActiveDoc(
+                    (d) => ({ ...d, layers: [grp, ...d.layers], activeLayerId: grp.id }),
+                    'New Layer Group'
+                  );
+                }}
+                onDuplicateLayer={() => {
+                  if (!activeLayer) return;
+                  const dup: Layer = {
+                    ...activeLayer,
+                    id: crypto.randomUUID(),
+                    name: `${activeLayer.name} Copy`,
+                    adjustments: { ...activeLayer.adjustments },
+                    canvas: activeLayer.canvas ? cloneCanvas(activeLayer.canvas) : undefined,
+                    mask: activeLayer.mask
+                      ? { ...activeLayer.mask, canvas: cloneCanvas(activeLayer.mask.canvas) }
+                      : undefined,
+                  };
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: [dup, ...d.layers],
+                      activeLayerId: dup.id,
+                    }),
+                    'Duplicate Layer'
+                  );
+                }}
+                onDeleteLayer={() => {
+                  if (activeDoc.layers.length <= 1) return;
+                  updateActiveDoc((d) => {
+                    const remaining = d.layers.filter((l) => l.id !== d.activeLayerId);
+                    return {
+                      ...d,
+                      layers: remaining,
+                      activeLayerId: remaining[0]?.id ?? '',
+                    };
+                  }, 'Delete Layer');
+                }}
+                onMoveLayer={(dir) => {
+                  const idx = activeDoc.layers.findIndex((l) => l.id === activeDoc.activeLayerId);
+                  if (idx === -1) return;
+                  const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+                  if (targetIdx < 0 || targetIdx >= activeDoc.layers.length) return;
+                  updateActiveDoc((d) => {
+                    const arr = [...d.layers];
+                    const [item] = arr.splice(idx, 1);
+                    arr.splice(targetIdx, 0, item);
+                    return { ...d, layers: arr };
+                  }, `Reorder Layer ${dir}`);
+                }}
+                onMergeDown={() => {
+                  const idx = activeDoc.layers.findIndex((l) => l.id === activeDoc.activeLayerId);
+                  if (idx < 0 || idx >= activeDoc.layers.length - 1) return;
+                  const top = activeDoc.layers[idx];
+                  const bottom = activeDoc.layers[idx + 1];
+                  if (top.type !== 'raster' || bottom.type !== 'raster' || !top.canvas || !bottom.canvas) return;
+                  const merged = cloneCanvas(bottom.canvas);
+                  const mctx = merged.getContext('2d')!;
+                  mctx.globalAlpha = top.opacity / 100;
+                  mctx.drawImage(top.canvas, top.x - bottom.x, top.y - bottom.y);
+                  const mergedLayer: Layer = {
+                    ...bottom,
+                    canvas: merged,
+                  };
+                  mergedLayer.thumbnailUrl = generateLayerThumbnail(mergedLayer);
+                  updateActiveDoc((d) => {
+                    const next = d.layers.filter((l) => l.id !== top.id).map((l) => (l.id === bottom.id ? mergedLayer : l));
+                    return { ...d, layers: next, activeLayerId: mergedLayer.id };
+                  }, 'Merge Down');
+                }}
+                onFlatten={() => {
+                  const flat = document.createElement('canvas');
+                  flat.width = activeDoc.width;
+                  flat.height = activeDoc.height;
+                  compositeDocument(activeDoc, flat.getContext('2d')!);
+                  const flatLayer: Layer = {
+                    id: crypto.randomUUID(),
+                    name: 'Flattened Image',
+                    type: 'raster',
+                    visible: true,
+                    locked: false,
+                    opacity: 100,
+                    fill: 100,
+                    blendMode: 'normal',
+                    x: 0,
+                    y: 0,
+                    width: activeDoc.width,
+                    height: activeDoc.height,
+                    canvas: flat,
+                    adjustments: { ...DEFAULT_ADJUSTMENTS },
+                    parentId: null,
+                  };
+                  flatLayer.thumbnailUrl = generateLayerThumbnail(flatLayer);
+                  updateActiveDoc(
+                    (d) => ({ ...d, layers: [flatLayer], activeLayerId: flatLayer.id }),
+                    'Flatten Image'
+                  );
+                }}
+                onAddMask={(mode) => {
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) =>
+                        l.id === d.activeLayerId
+                          ? { ...l, mask: createLayerMask(d.width, d.height, mode, d.selection) }
+                          : l
+                      ),
+                    }),
+                    mode === 'selection' ? 'Create Mask from Selection' : 'Add Layer Mask'
+                  );
+                  setEditingMask(true);
+                }}
+                onToggleMaskEnabled={() =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) =>
+                        l.id === d.activeLayerId && l.mask
+                          ? { ...l, mask: { ...l.mask, enabled: !l.mask.enabled } }
+                          : l
+                      ),
+                    }),
+                    'Toggle Mask'
+                  )
+                }
+                onInvertMask={() =>
+                  updateActiveDoc((d) => {
+                    const nextLayers = d.layers.map((l) => {
+                      if (l.id === d.activeLayerId && l.mask) {
+                        const cloned = { ...l.mask, canvas: cloneCanvas(l.mask.canvas) };
+                        invertMaskCanvas(cloned);
+                        return { ...l, mask: cloned };
+                      }
+                      return l;
+                    });
+                    return { ...d, layers: nextLayers };
+                  }, 'Invert Layer Mask')
+                }
+                onToggleMaskOverlay={() =>
+                  updateActiveDoc((d) => ({
+                    ...d,
+                    layers: d.layers.map((l) =>
+                      l.id === d.activeLayerId && l.mask
+                        ? { ...l, mask: { ...l.mask, showOverlay: !l.mask.showOverlay } }
+                        : l
+                    ),
+                  }))
+                }
+                onChangeMaskDensity={(density) =>
+                  updateActiveDoc((d) => ({
+                    ...d,
+                    layers: d.layers.map((l) =>
+                      l.id === d.activeLayerId && l.mask
+                        ? { ...l, mask: { ...l.mask, density } }
+                        : l
+                    ),
+                  }))
+                }
+                onDeleteMask={() => {
+                  setEditingMask(false);
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) =>
+                        l.id === d.activeLayerId ? { ...l, mask: undefined } : l
+                      ),
+                    }),
+                    'Delete Layer Mask'
+                  );
+                }}
+              />
+            )}
+
+            {activeDoc && rightTab === 'adjustments' && (
+              <AdjustmentsPanel
+                layer={activeLayer}
+                onChangeAdjustments={(patch: Partial<BasicAdjustments>, commitHistory?: boolean) =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) =>
+                        l.id === d.activeLayerId
+                          ? { ...l, adjustments: { ...l.adjustments, ...patch } }
+                          : l
+                      ),
+                    }),
+                    commitHistory ? 'Adjust Layer Tone/Color' : undefined
+                  )
+                }
+                onResetAdjustments={() =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      layers: d.layers.map((l) =>
+                        l.id === d.activeLayerId
+                          ? { ...l, adjustments: { ...DEFAULT_ADJUSTMENTS } }
+                          : l
+                      ),
+                    }),
+                    'Reset Adjustments'
+                  )
+                }
+              />
+            )}
+
+            {activeDoc && rightTab === 'history' && (
+              <HistoryPanel
+                doc={activeDoc}
+                onJumpToHistory={(idx) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeDoc.id ? applyHistoryIndex(t, idx) : t))
+                  )
+                }
+              />
+            )}
+
+            {rightTab === 'color' && (
+              <ColorPanel
+                foregroundColor={foregroundColor}
+                recentColors={recentColors}
+                onSelectColor={pickColor}
+              />
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {showNewModal && (
+        <NewDocModal onClose={() => setShowNewModal(false)} onCreate={handleCreateNewDoc} />
+      )}
+      {showProjectsModal && (
+        <ProjectsModal
+          projects={savedProjects}
+          onClose={() => setShowProjectsModal(false)}
+          onLoad={handleLoadProject}
+          onDelete={handleDeleteProject}
+        />
+      )}
+    </div>
+  );
+}
