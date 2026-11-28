@@ -4,6 +4,7 @@ import multer from 'multer';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { ensureStorageDirs, UPLOADS_DIR } from './config.js';
+import { processInpaintRequest } from './inpaintEngine.js';
 import { deleteProject, getProject, listProjects, saveProject } from './projectStore.js';
 
 ensureStorageDirs();
@@ -105,6 +106,35 @@ export function createApp() {
       mimetype: req.file.mimetype,
       url: `/uploads/${req.file.filename}`,
     });
+  });
+
+  app.post('/api/ai/inpaint', async (req, res) => {
+    try {
+      const { width, height, mode, seed, variantCount, rgbaBase64, maskBase64 } = req.body ?? {};
+      if (
+        typeof width !== 'number' ||
+        typeof height !== 'number' ||
+        width <= 0 ||
+        height <= 0 ||
+        !rgbaBase64 ||
+        !maskBase64
+      ) {
+        res.status(400).json({ error: 'Invalid inpaint payload' });
+        return;
+      }
+      const result = await processInpaintRequest({
+        width,
+        height,
+        mode: mode || 'balanced',
+        seed: typeof seed === 'number' ? seed : 42,
+        variantCount: typeof variantCount === 'number' ? variantCount : 1,
+        rgbaBase64,
+        maskBase64,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: 'Inpainting failed', details: String(err) });
+    }
   });
 
   return app;

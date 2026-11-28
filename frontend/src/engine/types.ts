@@ -5,6 +5,7 @@ export type ToolId =
   | 'lasso'
   | 'polygonal-lasso'
   | 'magic-wand'
+  | 'smart-remove'
   | 'brush'
   | 'eraser'
   | 'mask-brush'
@@ -151,6 +152,7 @@ export interface HistorySnapshot {
   layers: Layer[];
   activeLayerId: string;
   selection: SelectionState | null;
+  aiOperations?: AiEditOperation[];
 }
 
 export interface HistoryEntry {
@@ -160,12 +162,43 @@ export interface HistoryEntry {
   snapshot: HistorySnapshot;
 }
 
+export type InpaintMode = 'fast' | 'balanced' | 'quality';
+
+export interface AiInpaintVariant {
+  id: string;
+  seed: number;
+  patchCanvas: HTMLCanvasElement;
+  label: string;
+}
+
 export interface AiEditOperation {
   id: string;
-  kind: 'background-removal' | 'object-removal' | 'relight' | 'upscale' | 'custom';
+  kind: 'smart-remove' | 'background-removal' | 'object-removal' | 'relight' | 'upscale' | 'custom';
+  operationName: string;
   prompt?: string;
   enabled: boolean;
   targetLayerId: string;
+  region: { x: number; y: number; width: number; height: number };
+  maskData: Uint8Array;
+  maskPreviewUrl: string;
+  maskAreaPercent: number;
+  segmentationMethod: string;
+  confidence?: number;
+  inpaintingModel: string;
+  processingMode: InpaintMode;
+  parameters: {
+    dilation: number;
+    feather: number;
+    includeShadow: boolean;
+  };
+  seed: number;
+  processingTimeMs: number;
+  resolutionProcessed: string;
+  isGenerative: boolean;
+  aiFootprintEstimate: string;
+  status: 'completed' | 'failed' | 'cancelled';
+  variants: AiInpaintVariant[];
+  activeVariantIndex: number;
   createdAt: number;
 }
 

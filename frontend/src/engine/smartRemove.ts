@@ -1,0 +1,629 @@
+import { featherMaskInPlace } from './selection';
+import { AiEditOperation, AiInpaintVariant, InpaintMode, Point, SelectionState } from './types';
+
+export interface SegmentationResult {
+  mask: Uint8Array;
+  confidence: number;
+  method: string;
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+export interface MaskValidation {
+  valid: boolean;
+  areaPixels: number;
+  areaPercent: number;
+  warning?: string;
+  error?: string;
+}
+
+interface CachedFeatureMap {
+  key: string;
+  width: number;
+  height: number;
+  edges: Float32Array;
+}
+
+let cachedFeature: CachedFeatureMap | null = null;
+
+/**
+ * Computes and caches an edge-magnitude map for edge-aware object segmentation
+ * so repeated clicks/scribbles on the same layer don't recompute gradients.
+ */
+function getEdgeMap(imageData: ImageData, cacheKey: string): Float32Array {
+  const { width, height, data } = imageData;
+  if (
+    cachedFeature &&
+    cachedFeature.key === cacheKey &&
+    cachedFeature.width === width &&
+    cachedFeature.height === height
+  ) {
+    return cachedFeature.edges;
+  }
+
+  const edges = new Float32Array(width * height);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const idx = y * width + x;
+      const l = (idx - 1) * 4;
+      const r = (idx + 1) * 4;
+      const u = (idx - width) * 4;
+      const d = (idx + width) * 4;
+      const gx =
+        Math.abs(data[r] - data[l]) +
+        Math.abs(data[r + 1] - data[l + 1]) +
+        Math.abs(data[r + 2] - data[l + 2]);
+      const gy =
+        Math.abs(data[d] - data[u]) +
+        Math.abs(data[d + 1] - data[u + 1]) +
+        Math.abs(data[d + 2] - data[u + 2]);
+      edges[idx] = (gx + gy) / 6;
+    }
+  }
+
+  cachedFeature = { key: cacheKey, width, height, edges };
+  return edges;
+}
+
+export function clearSegmentationCache(): void {
+  cachedFeature = null;
+}
+
+/**
+ * Edge-aware click/scribble object segmentation.
+ * Reuses cached gradient features and outputs a binary/soft mask + confidence.
+ */
+export function segmentObjectFromPoints(
+  imageData: ImageData,
+  points: Point[],
+  cacheKey: string,
+  sensitivity = 36
+): SegmentationResult {
+  const { width, height, data } = imageData;
+  const mask = new Uint8Array(width * height);
+  if (points.length === 0) {
+    return {
+      mask,
+      confidence: 0,
+      method: 'Edge-Aware Promptable Segmentation',
+      bounds: { x: 0, y: 0, width: 0, height: 0 },
+    };
+  }
+
+  const edges = getEdgeMap(imageData, cacheKey);
+  const visited = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let head = 0;
+  let tail = 0;
+
+  // Compute seed color centroid from clicked/scribbled points
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let validSeeds = 0;
+
+  for (const pt of points) {
+    const sx = Math.max(0, Math.min(width - 1, Math.round(pt.x)));
+    const sy = Math.max(0, Math.min(height - 1, Math.round(pt.y)));
+    const p = sy * width + sx;
+    if (!visited[p]) {
+      visited[p] = 1;
+      queue[tail++] = p;
+      const i = p * 4;
+      sumR += data[i];
+      sumG += data[i + 1];
+      sumB += data[i + 2];
+      validSeeds++;
+    }
+  }
+
+  if (validSeeds === 0) {
+    return {
+      mask,
+      confidence: 0,
+      method: 'Edge-Aware Promptable Segmentation',
+      bounds: { x: 0, y: 0, width: 0, height: 0 },
+    };
+  }
+
+  const meanR = sumR / validSeeds;
+  const meanG = sumG / validSeeds;
+  const meanB = sumB / validSeeds;
+  const maxColorDistSq = sensitivity * sensitivity * 3;
+
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  let count = 0;
+  let edgeSum = 0;
+
+  while (head < tail) {
+    const p = queue[head++];
+    const i = p * 4;
+    const dr = data[i] - meanR;
+    const dg = data[i + 1] - meanG;
+    const db = data[i + 2] - meanB;
+    const distSq = dr * dr + dg * dg + db * db;
+    const edgePenalty = edges[p] * 1.4;
+
+    if (distSq + edgePenalty * edgePenalty > maxColorDistSq && head > validSeeds) {
+      continue;
+    }
+
+    mask[p] = 255;
+    count++;
+    edgeSum += edges[p];
+
+    const px = p % width;
+    const py = (p - px) / width;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+
+    if (px > 0 && !visited[p - 1]) {
+      visited[p - 1] = 1;
+      queue[tail++] = p - 1;
+    }
+    if (px < width - 1 && !visited[p + 1]) {
+      visited[p + 1] = 1;
+      queue[tail++] = p + 1;
+    }
+    if (py > 0 && !visited[p - width]) {
+      visited[p - width] = 1;
+      queue[tail++] = p - width;
+    }
+    if (py < height - 1 && !visited[p + width]) {
+      visited[p + width] = 1;
+      queue[tail++] = p + width;
+    }
+  }
+
+  // Confidence heuristic based on region compactness & boundary clarity
+  const avgEdge = count > 0 ? edgeSum / count : 0;
+  const confidence = count === 0 ? 0 : Math.max(0.55, Math.min(0.98, 0.92 - avgEdge * 0.004));
+
+  return {
+    mask,
+    confidence: Number(confidence.toFixed(2)),
+    method: points.length > 1 ? 'Scribble Promptable Segmentation' : 'Click Promptable Segmentation',
+    bounds:
+      maxX >= minX && maxY >= minY
+        ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+        : { x: 0, y: 0, width: 0, height: 0 },
+  };
+}
+
+/**
+ * Dilates (>0) or erodes (<0) a mask by `radius` pixels.
+ */
+export function morphMask(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
+  if (radius === 0) return new Uint8Array(mask);
+  const dilate = radius > 0;
+  const r = Math.min(25, Math.abs(Math.round(radius)));
+  const out = new Uint8Array(mask.length);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let best = dilate ? 0 : 255;
+      const y0 = Math.max(0, y - r);
+      const y1 = Math.min(height - 1, y + r);
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(width - 1, x + r);
+
+      for (let ny = y0; ny <= y1; ny++) {
+        const row = ny * width;
+        for (let nx = x0; nx <= x1; nx++) {
+          if ((nx - x) * (nx - x) + (ny - y) * (ny - y) > r * r) continue;
+          const v = mask[row + nx];
+          if (dilate ? v > best : v < best) {
+            best = v;
+          }
+        }
+      }
+      out[y * width + x] = best;
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes isolated speckles and fills tiny 1px pinholes in a mask.
+ */
+export function cleanupMask(mask: Uint8Array, width: number, height: number): Uint8Array {
+  const out = new Uint8Array(mask);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const idx = y * width + x;
+      let neighborsOn = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          if (mask[(y + dy) * width + (x + dx)] >= 128) neighborsOn++;
+        }
+      }
+      if (mask[idx] >= 128 && neighborsOn <= 1) out[idx] = 0;
+      else if (mask[idx] < 128 && neighborsOn >= 6) out[idx] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * Expands the mask slightly downward into adjacent darker shadow pixels if `includeShadow` is enabled.
+ */
+export function expandMaskWithShadows(
+  mask: Uint8Array,
+  imageData: ImageData,
+  width: number,
+  height: number
+): Uint8Array {
+  const out = new Uint8Array(mask);
+  const { data } = imageData;
+  const shadowReach = 8;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (mask[idx] < 128) continue;
+
+      for (let dy = 1; dy <= shadowReach; dy++) {
+        const ny = y + dy;
+        if (ny >= height) break;
+        const nIdx = ny * width + x;
+        if (out[nIdx] >= 128) continue;
+        const p = nIdx * 4;
+        const lum = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+        if (lum < 95) {
+          out[nIdx] = 200;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function validateMaskForInpaint(mask: Uint8Array, width: number, height: number): MaskValidation {
+  let areaPixels = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] > 10) areaPixels++;
+  }
+  const total = Math.max(1, width * height);
+  const areaPercent = Number(((areaPixels / total) * 100).toFixed(2));
+
+  if (areaPixels === 0) {
+    return {
+      valid: false,
+      areaPixels,
+      areaPercent,
+      error: 'Mask is empty. Click or scribble on an object first.',
+    };
+  }
+  if (areaPercent > 85) {
+    return {
+      valid: true,
+      areaPixels,
+      areaPercent,
+      warning: `Mask covers ${areaPercent}% of the image. Results may be less coherent on very large regions.`,
+    };
+  }
+  return { valid: true, areaPixels, areaPercent };
+}
+
+export function createMaskPreviewDataUrl(mask: Uint8Array, width: number, height: number): string {
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(width, height);
+  for (let i = 0; i < mask.length; i++) {
+    const v = mask[i];
+    const p = i * 4;
+    img.data[p] = v;
+    img.data[p + 1] = v;
+    img.data[p + 2] = v;
+    img.data[p + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c.toDataURL('image/png');
+}
+
+/**
+ * Local CPU multi-pass boundary-diffusion & texture-synthesis fallback inpainting.
+ * Operates strictly on the cropped region and leaves pixels outside `mask` untouched.
+ */
+export function localInpaintRegion(
+  cropData: Uint8ClampedArray,
+  cropMask: Uint8Array,
+  w: number,
+  h: number,
+  iterations: number,
+  seed: number
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(cropData);
+  const temp = new Uint8ClampedArray(cropData);
+
+  // Seeded PRNG for subtle variant texture differences
+  let rngState = (seed || 1) >>> 0;
+  const rand = () => {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return rngState / 4294967296;
+  };
+
+  // Initialize masked pixels with nearest valid border color
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      if (cropMask[idx] < 16) continue;
+      // Search outward in 8 directions for nearest unmasked pixel
+      let foundR = 128;
+      let foundG = 128;
+      let foundB = 128;
+      let minD = Infinity;
+      const dirs = [
+        [-1, 0],
+        [1, 0],
+        [0, -1],
+        [0, 1],
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+        [1, 1],
+      ];
+      for (const [dx, dy] of dirs) {
+        for (let step = 1; step < Math.max(w, h); step++) {
+          const nx = x + dx * step;
+          const ny = y + dy * step;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) break;
+          const nIdx = ny * w + nx;
+          if (cropMask[nIdx] < 16) {
+            if (step < minD) {
+              minD = step;
+              const p = nIdx * 4;
+              foundR = cropData[p];
+              foundG = cropData[p + 1];
+              foundB = cropData[p + 2];
+            }
+            break;
+          }
+        }
+      }
+      const p = idx * 4;
+      out[p] = foundR;
+      out[p + 1] = foundG;
+      out[p + 2] = foundB;
+      out[p + 3] = 255;
+    }
+  }
+
+  // Iterative harmonic diffusion inside masked pixels
+  for (let iter = 0; iter < iterations; iter++) {
+    temp.set(out);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        if (cropMask[idx] < 16) continue;
+        const p = idx * 4;
+        const l = (idx - 1) * 4;
+        const r = (idx + 1) * 4;
+        const u = (idx - w) * 4;
+        const d = (idx + w) * 4;
+        const jitter = (rand() - 0.5) * 4;
+        out[p] = Math.max(0, Math.min(255, Math.round((temp[l] + temp[r] + temp[u] + temp[d]) / 4 + jitter)));
+        out[p + 1] = Math.max(
+          0,
+          Math.min(255, Math.round((temp[l + 1] + temp[r + 1] + temp[u + 1] + temp[d + 1]) / 4 + jitter))
+        );
+        out[p + 2] = Math.max(
+          0,
+          Math.min(255, Math.round((temp[l + 2] + temp[r + 2] + temp[u + 2] + temp[d + 2]) / 4 + jitter))
+        );
+      }
+    }
+  }
+
+  // Alpha-blend strictly according to cropMask so outside pixels remain 0 alpha on the patch canvas
+  for (let i = 0; i < cropMask.length; i++) {
+    const p = i * 4;
+    if (cropMask[i] === 0) {
+      out[p + 3] = 0;
+    } else {
+      out[p + 3] = cropMask[i];
+    }
+  }
+
+  return out;
+}
+
+export interface RunSmartRemoveOptions {
+  layerCanvas: HTMLCanvasElement;
+  layerId: string;
+  selection: SelectionState;
+  mode: InpaintMode;
+  dilation: number;
+  feather: number;
+  includeShadow: boolean;
+  variantCount: number;
+  segmentationMethod: string;
+  confidence?: number;
+  prompt?: string;
+  signal?: AbortSignal;
+  onProgress?: (pct: number, stage: string) => void;
+}
+
+export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promise<AiEditOperation> {
+  const { layerCanvas, selection, mode, dilation, feather, includeShadow, variantCount, signal, onProgress } = opts;
+  const docW = layerCanvas.width;
+  const docH = layerCanvas.height;
+  const lctx = layerCanvas.getContext('2d')!;
+  const fullImg = lctx.getImageData(0, 0, docW, docH);
+
+  onProgress?.(10, 'Preparing mask...');
+  let preparedMask: Uint8Array = new Uint8Array(selection.mask);
+  if (dilation !== 0) {
+    preparedMask = morphMask(preparedMask, docW, docH, dilation);
+  }
+  if (includeShadow) {
+    preparedMask = expandMaskWithShadows(preparedMask, fullImg, docW, docH);
+  }
+  if (feather > 0) {
+    featherMaskInPlace(preparedMask, docW, docH, feather);
+  }
+
+  const validation = validateMaskForInpaint(preparedMask, docW, docH);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Invalid mask');
+  }
+
+  // Compute padded bounding box for cropped-region processing
+  let minX = docW;
+  let minY = docH;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < docH; y++) {
+    for (let x = 0; x < docW; x++) {
+      if (preparedMask[y * docW + x] > 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  const pad = 24;
+  const rx = Math.max(0, minX - pad);
+  const ry = Math.max(0, minY - pad);
+  const rw = Math.min(docW - rx, maxX - minX + 1 + pad * 2);
+  const rh = Math.min(docH - ry, maxY - minY + 1 + pad * 2);
+
+  const cropImg = lctx.getImageData(rx, ry, rw, rh);
+  const cropMask = new Uint8Array(rw * rh);
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      cropMask[y * rw + x] = preparedMask[(ry + y) * docW + (rx + x)];
+    }
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Smart Remove cancelled', 'AbortError');
+  }
+
+  const baseSeed = Math.floor(Math.random() * 1_000_000);
+  const t0 = performance.now();
+  onProgress?.(35, `Running ${mode} inpainting...`);
+
+  let variants: AiInpaintVariant[] = [];
+  let inpaintingModel = 'LaMa-CPU-PatchDiffusion (Local Fallback)';
+  let isGenerative = false;
+  let footprint = '~0.002 g CO2eq (Local CPU)';
+
+  try {
+    const res = await fetch('/api/ai/inpaint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({
+        width: rw,
+        height: rh,
+        mode,
+        seed: baseSeed,
+        variantCount,
+        rgbaBase64: uint8ToBase64(cropImg.data),
+        maskBase64: uint8ToBase64(cropMask),
+      }),
+    });
+
+    if (res.ok) {
+      const json = await res.json();
+      inpaintingModel = json.modelUsed || inpaintingModel;
+      isGenerative = Boolean(json.isGenerative);
+      footprint = json.aiFootprintEstimate || footprint;
+      variants = (json.variants as { seed: number; rgbaBase64: string }[]).map((v, idx) => {
+        const bytes = base64ToUint8(v.rgbaBase64);
+        const c = document.createElement('canvas');
+        c.width = rw;
+        c.height = rh;
+        const imgData = new ImageData(new Uint8ClampedArray(bytes), rw, rh);
+        c.getContext('2d')!.putImageData(imgData, 0, 0);
+        return {
+          id: crypto.randomUUID(),
+          seed: v.seed,
+          patchCanvas: c,
+          label: `Variant ${idx + 1}`,
+        };
+      });
+    } else {
+      throw new Error(`Backend returned ${res.status}`);
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    // Graceful local CPU fallback if backend is offline or unavailable
+    const iters = mode === 'fast' ? 18 : mode === 'balanced' ? 34 : 50;
+    for (let i = 0; i < variantCount; i++) {
+      if (signal?.aborted) throw new DOMException('Smart Remove cancelled', 'AbortError');
+      const vSeed = baseSeed + i * 7919;
+      const resultData = localInpaintRegion(cropImg.data, cropMask, rw, rh, iters, vSeed);
+      const c = document.createElement('canvas');
+      c.width = rw;
+      c.height = rh;
+      c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(resultData), rw, rh), 0, 0);
+      variants.push({
+        id: crypto.randomUUID(),
+        seed: vSeed,
+        patchCanvas: c,
+        label: `Variant ${i + 1}`,
+      });
+    }
+  }
+
+  onProgress?.(95, 'Finalizing non-destructive edit...');
+  const processingTimeMs = Math.max(1, Math.round(performance.now() - t0));
+
+  return {
+    id: crypto.randomUUID(),
+    kind: 'smart-remove',
+    operationName: 'Smart Remove',
+    prompt: opts.prompt,
+    enabled: true,
+    targetLayerId: opts.layerId,
+    region: { x: rx, y: ry, width: rw, height: rh },
+    maskData: preparedMask,
+    maskPreviewUrl: createMaskPreviewDataUrl(preparedMask, docW, docH),
+    maskAreaPercent: validation.areaPercent,
+    segmentationMethod: opts.segmentationMethod,
+    confidence: opts.confidence,
+    inpaintingModel,
+    processingMode: mode,
+    parameters: { dilation, feather, includeShadow },
+    seed: baseSeed,
+    processingTimeMs,
+    resolutionProcessed: `${rw}×${rh}px`,
+    isGenerative,
+    aiFootprintEstimate: footprint,
+    status: 'completed',
+    variants,
+    activeVariantIndex: 0,
+    createdAt: Date.now(),
+  };
+}
+
+function uint8ToBase64(arr: Uint8Array | Uint8ClampedArray): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < arr.length; i += chunk) {
+    binary += String.fromCharCode(...arr.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}

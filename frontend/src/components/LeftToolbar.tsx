@@ -14,6 +14,7 @@ import {
   Hand,
   ZoomIn,
   ArrowLeftRight,
+  Sparkles,
 } from 'lucide-react';
 import { ToolId } from '../engine/types';
 
@@ -35,6 +36,7 @@ const TOOLS: { id: ToolId; label: string; shortcut: string; icon: React.ReactNod
   { id: 'lasso', label: 'Lasso Tool', shortcut: 'L', icon: <Lasso size={16} /> },
   { id: 'polygonal-lasso', label: 'Polygonal Lasso', shortcut: 'Shift+L', icon: <Pentagon size={16} /> },
   { id: 'magic-wand', label: 'Magic Wand', shortcut: 'W', icon: <Wand2 size={16} /> },
+  { id: 'smart-remove', label: 'Smart Remove (AI)', shortcut: 'R', icon: <Sparkles size={16} /> },
   { id: 'brush', label: 'Brush Tool', shortcut: 'B', icon: <Paintbrush size={16} /> },
   { id: 'eraser', label: 'Eraser Tool', shortcut: 'E', icon: <Eraser size={16} /> },
   { id: 'mask-brush', label: 'Mask Brush (Paint on Mask)', shortcut: 'K', icon: <ScanEye size={16} /> },

@@ -118,6 +118,7 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
     'lasso',
     'polygonal-lasso',
     'magic-wand',
+    'smart-remove',
   ].includes(activeTool);
 
   const isBrushTool = ['brush', 'eraser', 'mask-brush'].includes(activeTool);

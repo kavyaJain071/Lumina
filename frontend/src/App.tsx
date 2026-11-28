@@ -7,6 +7,7 @@ import { HistoryPanel } from './components/HistoryPanel';
 import { LayersPanel } from './components/LayersPanel';
 import { LeftToolbar } from './components/LeftToolbar';
 import { NewDocModal, ProjectsModal, ProjectSummaryItem } from './components/Modals';
+import { SmartRemovePanel } from './components/SmartRemovePanel';
 import { TopBar } from './components/TopBar';
 import { cloneCanvas, compositeDocument, generateLayerThumbnail } from './engine/compositor';
 import { applyHistoryIndex, createSnapshot, pushHistory } from './engine/history';
@@ -16,7 +17,13 @@ import {
   exportDocumentAsImage,
   serializeDocument,
 } from './engine/projectSerializer';
-import { invertSelection, selectAllMask } from './engine/selection';
+import { combineSelections, invertSelection, selectAllMask } from './engine/selection';
+import {
+  cleanupMask,
+  morphMask,
+  runSmartRemovePipeline,
+  validateMaskForInpaint,
+} from './engine/smartRemove';
 import {
   actualSizeViewport,
   fitToScreenViewport,
@@ -24,11 +31,13 @@ import {
   zoomAtCenter,
 } from './engine/viewport';
 import {
+  AiEditOperation,
   BasicAdjustments,
   BlendMode,
   BrushSettings,
   DEFAULT_ADJUSTMENTS,
   DocumentTab,
+  InpaintMode,
   Layer,
   SelectionMode,
   ToolId,
@@ -166,11 +175,25 @@ export default function App() {
   const [cropAspect, setCropAspect] = useState('free');
   const [pendingCrop, setPendingCrop] = useState<CropRect | null>(null);
 
-  const [rightTab, setRightTab] = useState<'layers' | 'adjustments' | 'history' | 'color'>('layers');
+  const [rightTab, setRightTab] = useState<'layers' | 'adjustments' | 'ai' | 'history' | 'color'>('layers');
   const [showNewModal, setShowNewModal] = useState(false);
   const [showProjectsModal, setShowProjectsModal] = useState(false);
   const [savedProjects, setSavedProjects] = useState<ProjectSummaryItem[]>([]);
   const [autosaveStatus, setAutosaveStatus] = useState('');
+
+  // Smart Remove AI workflow state
+  const [inpaintMode, setInpaintMode] = useState<InpaintMode>('balanced');
+  const [srDilation, setSrDilation] = useState(2);
+  const [srFeather, setSrFeather] = useState(2);
+  const [srIncludeShadow, setSrIncludeShadow] = useState(false);
+  const [srVariantCount, setSrVariantCount] = useState(3);
+  const [srConfidence, setSrConfidence] = useState<number | null>(null);
+  const [srMethod, setSrMethod] = useState('Manual / Selection Mask');
+  const [srProcessing, setSrProcessing] = useState(false);
+  const [srProgressPct, setSrProgressPct] = useState(0);
+  const [srProgressStage, setSrProgressStage] = useState('');
+  const [srError, setSrError] = useState<string | null>(null);
+  const srAbortRef = useRef<AbortController | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -364,7 +387,10 @@ export default function App() {
       else if (k === 'm') setActiveTool(e.shiftKey ? 'marquee-ellipse' : 'marquee-rect');
       else if (k === 'l') setActiveTool(e.shiftKey ? 'polygonal-lasso' : 'lasso');
       else if (k === 'w') setActiveTool('magic-wand');
-      else if (k === 'b') setActiveTool('brush');
+      else if (k === 'r') {
+        setActiveTool('smart-remove');
+        setRightTab('ai');
+      } else if (k === 'b') setActiveTool('brush');
       else if (k === 'e') setActiveTool('eraser');
       else if (k === 'k') setActiveTool('mask-brush');
       else if (k === 'c') setActiveTool('crop');
@@ -806,7 +832,10 @@ export default function App() {
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
         <LeftToolbar
           activeTool={activeTool}
-          onSelectTool={setActiveTool}
+          onSelectTool={(tool) => {
+            setActiveTool(tool);
+            if (tool === 'smart-remove') setRightTab('ai');
+          }}
           foregroundColor={foregroundColor}
           backgroundColor={backgroundColor}
           onChangeForeground={pickColor}
@@ -840,6 +869,11 @@ export default function App() {
             }
             onPickColor={pickColor}
             onDropFiles={handleOpenImageFiles}
+            onSmartRemoveSegmented={(conf, method) => {
+              setSrConfidence(conf);
+              setSrMethod(method);
+              setSrError(null);
+            }}
           />
         ) : (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#71717a' }}>
@@ -865,7 +899,7 @@ export default function App() {
               backgroundColor: '#1b1b1f',
             }}
           >
-            {(['layers', 'adjustments', 'history', 'color'] as const).map((tab) => (
+            {(['layers', 'adjustments', 'ai', 'history', 'color'] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setRightTab(tab)}
@@ -878,11 +912,11 @@ export default function App() {
                   color: rightTab === tab ? '#f4f4f5' : '#71717a',
                   fontSize: 11,
                   fontWeight: 600,
-                  textTransform: 'capitalize',
+                  textTransform: tab === 'ai' ? 'uppercase' : 'capitalize',
                   cursor: 'pointer',
                 }}
               >
-                {tab}
+                {tab === 'ai' ? 'AI' : tab}
               </button>
             ))}
           </div>
@@ -1213,6 +1247,220 @@ export default function App() {
                     }),
                     'Reset Adjustments'
                   )
+                }
+              />
+            )}
+
+            {activeDoc && rightTab === 'ai' && (
+              <SmartRemovePanel
+                doc={activeDoc}
+                inpaintMode={inpaintMode}
+                dilation={srDilation}
+                feather={srFeather}
+                includeShadow={srIncludeShadow}
+                variantCount={srVariantCount}
+                segmentationConfidence={srConfidence}
+                segmentationMethod={srMethod}
+                maskValidation={
+                  activeDoc.selection?.active
+                    ? validateMaskForInpaint(activeDoc.selection.mask, activeDoc.width, activeDoc.height)
+                    : null
+                }
+                isProcessing={srProcessing}
+                progressPct={srProgressPct}
+                progressStage={srProgressStage}
+                errorMsg={srError}
+                onChangeMode={setInpaintMode}
+                onChangeDilation={setSrDilation}
+                onChangeFeather={setSrFeather}
+                onChangeIncludeShadow={setSrIncludeShadow}
+                onChangeVariantCount={setSrVariantCount}
+                onMorphSelection={(delta) => {
+                  if (!activeDoc.selection?.active) return;
+                  const morphed = morphMask(
+                    activeDoc.selection.mask,
+                    activeDoc.width,
+                    activeDoc.height,
+                    delta
+                  );
+                  const nextSel = combineSelections(
+                    null,
+                    morphed,
+                    activeDoc.width,
+                    activeDoc.height,
+                    'replace'
+                  );
+                  updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Refine Selection Mask');
+                }}
+                onCleanupSelection={() => {
+                  if (!activeDoc.selection?.active) return;
+                  const cleaned = cleanupMask(
+                    activeDoc.selection.mask,
+                    activeDoc.width,
+                    activeDoc.height
+                  );
+                  const nextSel = combineSelections(
+                    null,
+                    cleaned,
+                    activeDoc.width,
+                    activeDoc.height,
+                    'replace'
+                  );
+                  updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Cleanup Selection Mask');
+                }}
+                onInvertSelection={() => {
+                  if (!activeDoc.selection?.active) return;
+                  updateActiveDoc(
+                    (d) => ({ ...d, selection: d.selection ? invertSelection(d.selection) : null }),
+                    'Invert Selection'
+                  );
+                }}
+                onRunRemove={async () => {
+                  if (!activeDoc.selection?.active || !activeLayer?.canvas) return;
+                  setSrError(null);
+                  setSrProcessing(true);
+                  setSrProgressPct(5);
+                  setSrProgressStage('Starting...');
+                  const ctrl = new AbortController();
+                  srAbortRef.current = ctrl;
+                  try {
+                    const op = await runSmartRemovePipeline({
+                      layerCanvas: activeLayer.canvas,
+                      layerId: activeLayer.id,
+                      selection: activeDoc.selection,
+                      mode: inpaintMode,
+                      dilation: srDilation,
+                      feather: srFeather,
+                      includeShadow: srIncludeShadow,
+                      variantCount: srVariantCount,
+                      segmentationMethod: srMethod,
+                      confidence: srConfidence ?? undefined,
+                      signal: ctrl.signal,
+                      onProgress: (pct, stage) => {
+                        setSrProgressPct(pct);
+                        setSrProgressStage(stage);
+                      },
+                    });
+                    updateActiveDoc(
+                      (d) => ({
+                        ...d,
+                        aiOperations: [...(d.aiOperations ?? []), op],
+                        selection: null,
+                      }),
+                      'Smart Remove'
+                    );
+                  } catch (err) {
+                    if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                      setSrError(err instanceof Error ? err.message : 'Smart Remove failed');
+                    }
+                  } finally {
+                    setSrProcessing(false);
+                    srAbortRef.current = null;
+                  }
+                }}
+                onCancelRemove={() => {
+                  srAbortRef.current?.abort();
+                }}
+                onToggleOperation={(opId) =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      aiOperations: (d.aiOperations ?? []).map((op) =>
+                        op.id === opId ? { ...op, enabled: !op.enabled } : op
+                      ),
+                    }),
+                    'Toggle AI Edit'
+                  )
+                }
+                onSelectVariant={(opId, variantIdx) =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      aiOperations: (d.aiOperations ?? []).map((op) =>
+                        op.id === opId ? { ...op, activeVariantIndex: variantIdx } : op
+                      ),
+                    }),
+                    'Switch AI Variant'
+                  )
+                }
+                onRegenerateOperation={async (opId) => {
+                  const op = activeDoc.aiOperations?.find((o) => o.id === opId);
+                  const targetLayer = activeDoc.layers.find((l) => l.id === op?.targetLayerId);
+                  if (!op || !targetLayer?.canvas) return;
+                  const sel = combineSelections(
+                    null,
+                    op.maskData,
+                    activeDoc.width,
+                    activeDoc.height,
+                    'replace'
+                  );
+                  if (!sel) return;
+                  setSrProcessing(true);
+                  setSrProgressPct(10);
+                  setSrProgressStage('Regenerating...');
+                  const ctrl = new AbortController();
+                  srAbortRef.current = ctrl;
+                  try {
+                    const regen = await runSmartRemovePipeline({
+                      layerCanvas: targetLayer.canvas,
+                      layerId: targetLayer.id,
+                      selection: sel,
+                      mode: inpaintMode,
+                      dilation: 0,
+                      feather: 0,
+                      includeShadow: false,
+                      variantCount: srVariantCount,
+                      segmentationMethod: op.segmentationMethod,
+                      confidence: op.confidence,
+                      signal: ctrl.signal,
+                      onProgress: (pct, stage) => {
+                        setSrProgressPct(pct);
+                        setSrProgressStage(stage);
+                      },
+                    });
+                    updateActiveDoc(
+                      (d) => ({
+                        ...d,
+                        aiOperations: (d.aiOperations ?? []).map((o) =>
+                          o.id === opId ? { ...regen, id: opId } : o
+                        ),
+                      }),
+                      'Regenerate Smart Remove'
+                    );
+                  } catch (err) {
+                    if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                      setSrError(err instanceof Error ? err.message : 'Regeneration failed');
+                    }
+                  } finally {
+                    setSrProcessing(false);
+                    srAbortRef.current = null;
+                  }
+                }}
+                onRefineMaskFromOp={(opId) => {
+                  const op = activeDoc.aiOperations?.find((o) => o.id === opId);
+                  if (!op) return;
+                  const sel = combineSelections(
+                    null,
+                    op.maskData,
+                    activeDoc.width,
+                    activeDoc.height,
+                    'replace'
+                  );
+                  if (sel) {
+                    updateActiveDoc((d) => ({ ...d, selection: sel }), 'Load AI Mask for Refinement');
+                  }
+                }}
+                onDeleteOperation={(opId) =>
+                  updateActiveDoc(
+                    (d) => ({
+                      ...d,
+                      aiOperations: (d.aiOperations ?? []).filter((op) => op.id !== opId),
+                    }),
+                    'Delete AI Edit'
+                  )
+                }
+                onToggleBeforeAfter={() =>
+                  updateActiveDoc((d) => ({ ...d, beforeAfter: !d.beforeAfter }))
                 }
               />
             )}

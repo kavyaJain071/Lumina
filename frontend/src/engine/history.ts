@@ -1,7 +1,20 @@
 import { cloneCanvas } from './compositor';
-import { DocumentTab, HistoryEntry, HistorySnapshot, Layer } from './types';
+import { AiEditOperation, DocumentTab, HistoryEntry, HistorySnapshot, Layer } from './types';
 
 const MAX_HISTORY = 40;
+
+export function cloneAiOperation(op: AiEditOperation): AiEditOperation {
+  return {
+    ...op,
+    region: { ...op.region },
+    maskData: new Uint8Array(op.maskData),
+    parameters: { ...op.parameters },
+    variants: op.variants.map((v) => ({
+      ...v,
+      patchCanvas: cloneCanvas(v.patchCanvas),
+    })),
+  };
+}
 
 export function cloneLayer(layer: Layer): Layer {
   return {
@@ -30,6 +43,7 @@ export function createSnapshot(doc: DocumentTab): HistorySnapshot {
           bounds: { ...doc.selection.bounds },
         }
       : null,
+    aiOperations: doc.aiOperations ? doc.aiOperations.map(cloneAiOperation) : [],
   };
 }
 
@@ -71,6 +85,7 @@ export function applyHistoryIndex(doc: DocumentTab, index: number): DocumentTab 
           bounds: { ...snap.selection.bounds },
         }
       : null,
+    aiOperations: snap.aiOperations ? snap.aiOperations.map(cloneAiOperation) : [],
     historyIndex: index,
     dirty: true,
   };

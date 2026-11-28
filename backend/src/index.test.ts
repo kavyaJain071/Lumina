@@ -53,4 +53,32 @@ describe('Lumina Backend API', () => {
     expect(delRes.status).toBe(200);
     expect(delRes.body.deleted).toBe(true);
   });
+
+  it('processes /api/ai/inpaint with variants and rejects invalid payloads', async () => {
+    const badRes = await request(app).post('/api/ai/inpaint').send({ width: 0 });
+    expect(badRes.status).toBe(400);
+
+    const w = 8;
+    const h = 8;
+    const rgba = Buffer.alloc(w * h * 4, 120);
+    const mask = Buffer.alloc(w * h, 0);
+    mask[3 * w + 3] = 255;
+    mask[3 * w + 4] = 255;
+
+    const okRes = await request(app)
+      .post('/api/ai/inpaint')
+      .send({
+        width: w,
+        height: h,
+        mode: 'balanced',
+        seed: 123,
+        variantCount: 3,
+        rgbaBase64: rgba.toString('base64'),
+        maskBase64: mask.toString('base64'),
+      });
+
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.variants).toHaveLength(3);
+    expect(okRes.body.modelUsed).toBeTruthy();
+  });
 });

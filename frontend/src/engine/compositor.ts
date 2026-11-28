@@ -118,6 +118,16 @@ export function compositeDocument(
     sctx.clearRect(0, 0, width, height);
     sctx.drawImage(layer.canvas, layer.x, layer.y);
 
+    // Non-destructive AI Edit Operations (Smart Remove, etc.) applied strictly within their mask
+    if (!options.skipAdjustments && doc.aiOperations?.length) {
+      for (const op of doc.aiOperations) {
+        if (!op.enabled || op.targetLayerId !== layer.id) continue;
+        const variant = op.variants[op.activeVariantIndex];
+        if (!variant) continue;
+        sctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
+      }
+    }
+
     // Non-destructive per-layer adjustments
     if (!options.skipAdjustments && hasActiveAdjustments(layer.adjustments)) {
       const img = sctx.getImageData(0, 0, width, height);

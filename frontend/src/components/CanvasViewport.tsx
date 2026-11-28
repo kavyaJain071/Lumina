@@ -9,6 +9,7 @@ import {
   createRectMask,
   renderSelectionOverlay,
 } from '../engine/selection';
+import { segmentObjectFromPoints } from '../engine/smartRemove';
 import { BrushSettings, DocumentTab, Point, SelectionMode, ToolId } from '../engine/types';
 import {
   clientToImagePoint,
@@ -39,6 +40,8 @@ interface CanvasViewportProps {
   onSetZoomPan: (zoom: number, panX: number, panY: number) => void;
   onPickColor: (hex: string) => void;
   onDropFiles: (files: FileList) => void;
+  smartRemoveSensitivity?: number;
+  onSmartRemoveSegmented?: (confidence: number, method: string) => void;
 }
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
@@ -57,6 +60,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onSetZoomPan,
   onPickColor,
   onDropFiles,
+  smartRemoveSensitivity = 36,
+  onSmartRemoveSegmented,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mainCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -183,9 +188,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const ctx = ov.getContext('2d')!;
       ctx.clearRect(0, 0, doc.width, doc.height);
 
-      // 1. Selection marching ants
+      // 1. Selection marching ants + bounding box when Smart Remove is active
       if (doc.selection?.active) {
         renderSelectionOverlay(ctx, doc.selection, offset);
+        if (activeTool === 'smart-remove' && doc.selection.bounds.width > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(59,130,246,0.9)';
+          ctx.lineWidth = 1.5 / doc.zoom;
+          ctx.setLineDash([4 / doc.zoom, 3 / doc.zoom]);
+          ctx.strokeRect(
+            doc.selection.bounds.x,
+            doc.selection.bounds.y,
+            doc.selection.bounds.width,
+            doc.selection.bounds.height
+          );
+          ctx.restore();
+        }
       }
 
       // 2. Rubylith mask overlay if enabled on active layer
@@ -247,7 +265,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ctx.beginPath();
           ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
           ctx.stroke();
-        } else if (activeTool === 'lasso' && lassoPoints.length > 1) {
+        } else if ((activeTool === 'lasso' || activeTool === 'smart-remove') && lassoPoints.length > 1) {
+          ctx.strokeStyle = activeTool === 'smart-remove' ? '#34d399' : '#60a5fa';
+          ctx.lineWidth = (activeTool === 'smart-remove' ? 6 : 1.5) / doc.zoom;
+          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(lassoPoints[0].x, lassoPoints[0].y);
           for (let i = 1; i < lassoPoints.length; i++) {
@@ -496,7 +517,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     e.currentTarget.setPointerCapture?.(e.pointerId);
     setDragStart(pt);
     setDragCurrent(pt);
-    if (activeTool === 'lasso') {
+    if (activeTool === 'lasso' || activeTool === 'smart-remove') {
       setLassoPoints([pt]);
     }
     setInteractionMode(activeTool === 'crop' ? 'crop' : 'select-drag');
@@ -568,7 +589,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
 
     setDragCurrent(current);
-    if (activeTool === 'lasso') {
+    if (activeTool === 'lasso' || activeTool === 'smart-remove') {
       setLassoPoints((prev) => [...prev, current]);
     } else if (interactionMode === 'crop' && dragStart) {
       const x = Math.max(0, Math.round(Math.min(dragStart.x, current.x)));
@@ -668,6 +689,28 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           selectionFeather
         );
         onUpdateDoc((d) => ({ ...d, selection: nextSel }), 'Lasso Selection');
+      } else if (activeTool === 'smart-remove') {
+        const main = mainCanvasRef.current;
+        if (main) {
+          const img = main.getContext('2d')!.getImageData(0, 0, doc.width, doc.height);
+          const pts = lassoPoints.length > 0 ? lassoPoints : [dragStart];
+          const seg = segmentObjectFromPoints(
+            img,
+            pts,
+            `${doc.activeLayerId}-${doc.width}x${doc.height}`,
+            smartRemoveSensitivity
+          );
+          const nextSel = combineSelections(
+            doc.selection,
+            seg.mask,
+            doc.width,
+            doc.height,
+            selectionMode,
+            selectionFeather
+          );
+          onSmartRemoveSegmented?.(seg.confidence, seg.method);
+          onUpdateDoc((d) => ({ ...d, selection: nextSel }), 'Smart Remove Object Selection');
+        }
       }
     }
 
