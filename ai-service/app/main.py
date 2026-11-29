@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import asynccontextmanager
+import logging
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -10,20 +12,11 @@ from app.services.preprocessing import decode_base64_image, decode_base64_mask
 from app.services.segmentation_service import segmentation_service
 from app.services.slm_service import slm_service
 
-app = FastAPI(title="Lumina AI Inference Service", version="1.0.0")
+logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# FastAPI app definition
-# ---------------------------------------------------------------------------
-app = FastAPI(title="Lumina AI Inference Service", version="1.0.0")
 
-# ---------------------------------------------------------------------------
-# Startup – preload SAM and LaMa models
-# ---------------------------------------------------------------------------
-@app.on_event("startup")
-async def preload_models() -> None:
-    import logging
-    logger = logging.getLogger(__name__)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     try:
         model_manager.get_sam()
         logger.info("SAM model loaded successfully")
@@ -34,12 +27,10 @@ async def preload_models() -> None:
         logger.info("LaMa model loaded successfully")
     except Exception as e:
         logger.exception("Failed to load LaMa model: %s", e)
-    try:
-        model_manager.get_sam()
-        model_manager.get_lama()
-    except Exception as e:  # pragma: no cover – log but continue
-        import logging
-        logging.exception("Failed to preload models on startup: %s", e)
+    yield
+
+
+app = FastAPI(title="Lumina AI Inference Service", version="1.0.0", lifespan=lifespan)
 
 # ---------------------------------------------------------------------------
 # CORS middleware (allow everything for local dev)

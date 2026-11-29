@@ -72,6 +72,10 @@ input[type='range'] {
 }
 
 @media (max-width: 768px) {
+  .lumina-topbar-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
   .lumina-workspace {
     flex-direction: column;
   }

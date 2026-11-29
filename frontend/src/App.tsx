@@ -194,6 +194,7 @@ export default function App() {
   const [showProjectsModal, setShowProjectsModal] = useState(false);
   const [savedProjects, setSavedProjects] = useState<ProjectSummaryItem[]>([]);
   const [autosaveStatus, setAutosaveStatus] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
 
   // Smart Remove AI workflow state
   const [aiSubTab, setAiSubTab] = useState<'conversational' | 'smart-remove'>('conversational');
@@ -230,6 +231,15 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const activeDoc = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+
+  // Reset transient per-view state when switching document tabs
+  useEffect(() => {
+    setPendingCrop(null);
+    setSrError(null);
+    setConvError(null);
+    setConvClarification(null);
+    setSrOriginalAiMask(null);
+  }, [activeTabId]);
 
   // Keep brush color synced with foregroundColor
   useEffect(() => {
@@ -464,12 +474,26 @@ export default function App() {
   ]);
 
   const handleOpenImageFiles = (files: FileList) => {
+    setImportError(null);
     Array.from(files).forEach((file) => {
-      if (!file.type.startsWith('image/')) return;
+      if (!file.type.startsWith('image/')) {
+        setImportError(`Unsupported file "${file.name}". Please open a PNG, JPEG, or WebP image.`);
+        return;
+      }
       const reader = new FileReader();
+      reader.onerror = () => {
+        setImportError(`Failed to read "${file.name}". The file may be unreadable.`);
+      };
       reader.onload = () => {
         const img = new Image();
+        img.onerror = () => {
+          setImportError(`Could not decode "${file.name}". The image may be corrupted or in an unsupported format.`);
+        };
         img.onload = () => {
+          if (img.width <= 0 || img.height <= 0) {
+            setImportError(`"${file.name}" has invalid dimensions (0x0).`);
+            return;
+          }
           const canvas = document.createElement('canvas');
           canvas.width = img.width;
           canvas.height = img.height;
@@ -836,6 +860,31 @@ export default function App() {
         onRotateLayer90={handleRotateLayer90}
         autosaveStatus={autosaveStatus}
       />
+
+      {importError && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '6px 12px',
+            backgroundColor: '#7f1d1d',
+            color: '#fecaca',
+            fontSize: 12,
+            borderBottom: '1px solid #991b1b',
+            flexShrink: 0,
+          }}
+        >
+          <span>{importError}</span>
+          <button
+            onClick={() => setImportError(null)}
+            style={{ background: 'transparent', border: 'none', color: '#fecaca', cursor: 'pointer', fontWeight: 700 }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Document Tabs Bar */}
       <div

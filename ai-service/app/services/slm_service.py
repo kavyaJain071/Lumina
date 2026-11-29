@@ -90,11 +90,15 @@ def validate_slm_plan(raw_obj: Any) -> dict | None:
                 lo, hi = PARAM_BOUNDS[k]
                 clamped_params[k] = round(max(lo, min(hi, float(v))), 2)
 
+        raw_exclude = item.get("exclude")
+        if isinstance(raw_exclude, list):
+            raw_exclude = raw_exclude[0] if raw_exclude else None
+        exclude_str = raw_exclude.lower().strip() if isinstance(raw_exclude, str) else None
         validated_ops.append(
             {
                 "operationType": op_type,
                 "region": region,
-                "exclude": item.get("exclude") if item.get("exclude") in ALLOWED_REGIONS else None,
+                "exclude": exclude_str if exclude_str in ALLOWED_REGIONS else None,
                 "parameters": clamped_params,
                 "label": str(item.get("label", f"{op_type} on {region}"))[:120],
             }

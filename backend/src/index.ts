@@ -112,7 +112,7 @@ export function createApp() {
 
   app.get('/api/ai/health', async (_req, res) => {
     try {
-      const r = await fetch(`${AI_SERVICE_URL}/health`);
+      const r = await fetch(`${AI_SERVICE_URL}/health`, { signal: AbortSignal.timeout(8000) });
       const data = await r.json();
       res.status(r.status).json(data);
     } catch (err) {
@@ -126,7 +126,7 @@ export function createApp() {
 
   app.get('/api/ai/slm/status', async (_req, res) => {
     try {
-      const r = await fetch(`${AI_SERVICE_URL}/slm/status`);
+      const r = await fetch(`${AI_SERVICE_URL}/slm/status`, { signal: AbortSignal.timeout(8000) });
       const data = await r.json();
       res.status(r.status).json(data);
     } catch (err) {
@@ -140,6 +140,7 @@ export function createApp() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
+        signal: AbortSignal.timeout(65000),
       });
       const data = await r.json();
       res.status(r.status).json(data);
@@ -154,6 +155,7 @@ export function createApp() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
+        signal: AbortSignal.timeout(180000),
       });
       const data = await r.json();
       res.status(r.status).json(data);
@@ -173,6 +175,7 @@ export function createApp() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(req.body),
+          signal: AbortSignal.timeout(180000),
         });
         const data = await r.json();
         res.status(r.status).json(data);

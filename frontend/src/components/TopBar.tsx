@@ -128,12 +128,13 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
     <header style={{ backgroundColor: '#202024', borderBottom: '1px solid #303036', flexShrink: 0 }}>
       {/* Main Menu / Action Bar */}
       <div
+        className="lumina-topbar-row"
         style={{
-          height: 38,
+          minHeight: 38,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '0 10px',
+          padding: '4px 10px',
           borderBottom: '1px solid #2a2a30',
         }}
       >

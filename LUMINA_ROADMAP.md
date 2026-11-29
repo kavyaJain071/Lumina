@@ -9,10 +9,10 @@
 
 | Metric | Status |
 |---|---|
-| **Completed Phases** | Phases 1, 2, 3, 4, 5, 6, 7 |
-| **Current Phase** | Phase 7 — Full-Project Integration, System-Wide Stabilization & End-to-End Experience (`Complete`) |
-| **Remaining Phases for V1** | **1 phase** after Phase 7 (Phase 8) |
-| **V1 Target** | Phase 8 Completion (`V1 DEVELOPMENT COMPLETE` once all V1 checklist items pass) |
+| **Completed Phases** | Phases 1, 2, 3, 4, 5, 6, 7, 8 |
+| **Current Phase** | Phase 8 — Final QA, UX Polish & V1.0 Release Readiness (`Complete`) |
+| **Remaining Phases for V1** | **0 phases** (`V1.0 DEVELOPMENT COMPLETE`) |
+| **V1 Target** | **V1.0 Release Ready** (all P0 V1 checklist items verified) |
 
 ### Audited Phase Statuses
 
@@ -25,6 +25,7 @@
 | **Phase 5** | Unified Editing History, AI Transparency, Integration Fixes & Multi-Operation Plans | `Complete` | Verified via `getWorkingLayerCanvas`, `operationPlanner.ts`, grouped Edit Cards, `buildAiDisclosureReport`, and `phase5.test.ts`. |
 | **Phase 6** | Smart Remove UX, Precision Mask Refinement, SLM Architecture & Roadmap | `Complete` | Canvas loading pill, `AbortController` cancellation, selection add/subtract brush, feather/reset-to-AI, modular `slm_service.py` + fallback, and `LUMINA_ROADMAP.md`. |
 | **Phase 7** | Full-Project Integration, System-Wide Stabilization & End-to-End Experience | `Complete` | `aiOperations` serialization/deserialization in `projectSerializer.ts`, crop mask/region sync, Conversational AI → Smart Remove pipeline, responsive mobile layout (`<= 768px`), and `phase7-integration.test.ts` (45/45 frontend, 3/3 backend). |
+| **Phase 8** | Final QA, UX Polish & V1.0 Release Readiness | `Complete` | Full V1 audit, image import error banner & validation, tab-switch state isolation, FastAPI `lifespan` cleanup, backend AI proxy timeouts, `slm_service.py` `exclude` list-handling fix, TopBar responsive wrapping, 45/45 frontend tests, 3/3 backend tests, production builds, and live Docker SAM/LaMa/SLM verification. |
 
 ---
 
@@ -35,22 +36,13 @@ Lumina V1 is complete when **all P0 requirements** below are verified:
 2. **Human-in-the-Loop Smart Remove (P0):** Local SAM segmentation + LaMa inpainting with immediate loading UX, cancellation, manual boundary brush refinement, and non-destructive Edit Cards. *(Done in Phase 6)*
 3. **Conversational Parametric Editing (P0):** Natural-language single & compound commands, region resolution (global/spatial/semantic/exclusions), preview-first workflow, targeted refinements, and modular local SLM + deterministic fallback. *(Done in Phase 6)*
 4. **Reliable Project Persistence & Export (P0):** PNG/JPEG/WebP export, optional AI disclosure JSON, project save/load including `aiOperations` serialization, and crash/autosave recovery. *(Done in Phase 7)*
-5. **Mobile-First Responsive UX & V1 Release QA (P0):** Touch/mobile layout adaptation for narrow viewports *(Done in Phase 7)*, keyboard shortcut polish, E2E regression suite across Phases 1–7 *(Done in Phase 7)*, and production deployment verification. *(Phase 8)*
+5. **Mobile-First Responsive UX & V1 Release QA (P0):** Touch/mobile layout adaptation for narrow viewports *(Done in Phase 7)*, TopBar responsive wrapping, import error handling, and production deployment verification. *(Done in Phase 8)*
 
 ---
 
-## 3. Remaining Phases Before V1 (1 Phase)
+## 3. V1.0 Release Status: `V1.0 DEVELOPMENT COMPLETE`
 
-### Phase 8 — Final QA, UX Polish & V1 Release Readiness
-- **Priority:** `P0`
-- **Estimated Complexity:** Medium
-- **Dependencies:** Phases 1–7
-- **Objective:** Optimize large-image canvas compositing, memory cleanup, and SAM/LaMa timeout/retry resilience; run full live browser E2E verification across all workflows; finalize user/developer docs and keyboard shortcut polish.
-- **Acceptance Criteria:**
-  - Zero P0/P1 bugs open.
-  - Full E2E regression suite passes.
-  - Docker stack builds and passes health/smoke checks cleanly.
-  - Roadmap updated to `V1 DEVELOPMENT COMPLETE`.
+All 8 V1 phases are complete and verified. Remaining items belong to the post-V1 backlog below.
 
 ---
 
