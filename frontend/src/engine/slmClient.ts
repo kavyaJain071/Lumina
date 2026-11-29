@@ -1,0 +1,130 @@
+import { formatRegionLabel } from './intentParser';
+import { ConversationalOperationPlan, PlannedOperationItem } from './operationPlanner';
+import { BasicAdjustments, RegionSpec, SemanticTarget, SpatialTarget } from './types';
+
+export interface SlmStatus {
+  enabled: boolean;
+  loaded: boolean;
+  provider?: string;
+  modelId?: string;
+  device?: string;
+  license?: string;
+  fallbackActive: boolean;
+}
+
+export async function fetchSlmStatus(): Promise<SlmStatus> {
+  try {
+    const res = await fetch('/api/ai/slm/status');
+    if (!res.ok) return { enabled: false, loaded: false, fallbackActive: true };
+    return (await res.json()) as SlmStatus;
+  } catch {
+    return { enabled: false, loaded: false, fallbackActive: true };
+  }
+}
+
+function mapStringToRegion(regionStr: string, excludeStr?: string | null): RegionSpec {
+  const r = regionStr.toLowerCase();
+  let base: RegionSpec;
+  if (r === 'current_selection') {
+    base = { type: 'global', target: 'current_selection' };
+  } else if (['sky', 'subject', 'background', 'person', 'face', 'foreground'].includes(r)) {
+    base = { type: 'semantic', target: r as SemanticTarget };
+  } else if (
+    ['left_half', 'right_half', 'top_half', 'bottom_half', 'center', 'top_left', 'top_right', 'bottom_left', 'bottom_right'].includes(r)
+  ) {
+    base = { type: 'spatial', target: r as SpatialTarget };
+  } else {
+    base = { type: 'global', target: 'entire_image' };
+  }
+
+  if (excludeStr && ['sky', 'subject', 'background', 'person', 'face'].includes(excludeStr.toLowerCase())) {
+    return {
+      type: 'combined',
+      op: 'exclude',
+      left: base,
+      right: { type: 'semantic', target: excludeStr.toLowerCase() as SemanticTarget },
+    };
+  }
+  return base;
+}
+
+/**
+ * Attempts structured intent parsing via the backend SLM endpoint.
+ * Returns null if SLM is disabled, unavailable, timed out, or fails validation,
+ * allowing callers to fall back truthfully to the deterministic rule planner.
+ */
+export async function tryParseWithSlm(
+  command: string,
+  signal?: AbortSignal
+): Promise<{ plan: ConversationalOperationPlan; modelId: string } | null> {
+  try {
+    const res = await fetch('/api/ai/parse-intent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({ command }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data.usedSlm || !data.plan?.operations?.length) {
+      return null;
+    }
+
+    const operations: PlannedOperationItem[] = [];
+    for (const op of data.plan.operations) {
+      const region = mapStringToRegion(op.region || 'entire_image', op.exclude);
+      const params: Partial<BasicAdjustments> = {};
+      const rawParams = op.parameters || {};
+      const allowedAdjKeys: (keyof BasicAdjustments)[] = [
+        'exposure',
+        'brightness',
+        'contrast',
+        'highlights',
+        'shadows',
+        'temperature',
+        'tint',
+        'saturation',
+        'vibrance',
+      ];
+      for (const k of allowedAdjKeys) {
+        if (typeof rawParams[k] === 'number') {
+          params[k] = rawParams[k];
+        }
+      }
+      const effects =
+        typeof rawParams.blur === 'number' ||
+        typeof rawParams.sharpen === 'number' ||
+        typeof rawParams.vignette === 'number' ||
+        typeof rawParams.rain === 'number'
+          ? {
+              blur: typeof rawParams.blur === 'number' ? rawParams.blur : undefined,
+              sharpen: typeof rawParams.sharpen === 'number' ? rawParams.sharpen : undefined,
+              vignette: typeof rawParams.vignette === 'number' ? rawParams.vignette : undefined,
+              rain: typeof rawParams.rain === 'number' ? rawParams.rain : undefined,
+            }
+          : undefined;
+
+      operations.push({
+        operationType: String(op.operationType || 'adjust'),
+        label: String(op.label || `${op.operationType} on ${formatRegionLabel(region)}`),
+        region,
+        regionLabel: formatRegionLabel(region),
+        parameters: params,
+        effects,
+      });
+    }
+
+    if (operations.length === 0) return null;
+    return {
+      modelId: String(data.modelId || 'SLM'),
+      plan: {
+        action: 'plan',
+        rawCommand: command,
+        summary: String(data.plan.summary || operations.map((o) => o.label).join(' • ')),
+        operations,
+      },
+    };
+  } catch {
+    return null;
+  }
+}

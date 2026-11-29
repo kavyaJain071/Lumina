@@ -108,3 +108,28 @@ def test_real_lama_inpainting_and_unmasked_preservation():
     cx = patch.width // 2
     assert arr[cy, cx, 3] > 200
     assert int(arr[cy, cx, 2]) > int(arr[cy, cx, 0])
+
+
+def test_slm_status_and_schema_validation():
+    from app.services.slm_service import validate_slm_plan
+
+    status_res = client.get("/slm/status")
+    assert status_res.status_code == 200
+    assert "enabled" in status_res.json()
+    assert "modelId" in status_res.json()
+
+    parse_res = client.post("/parse-intent", json={"command": "Brighten the sky"})
+    assert parse_res.status_code == 200
+    assert parse_res.json()["usedSlm"] is False
+    assert parse_res.json()["fallbackRequired"] is True
+
+    valid = validate_slm_plan({
+        "summary": "Test plan",
+        "operations": [
+            {"operationType": "exposure", "region": "sky", "parameters": {"exposure": 5.0}},
+            {"operationType": "arbitrary_exec", "region": "sky", "parameters": {}},
+        ],
+    })
+    assert valid is not None
+    assert len(valid["operations"]) == 1
+    assert valid["operations"][0]["parameters"]["exposure"] == 2.0  # clamped safely

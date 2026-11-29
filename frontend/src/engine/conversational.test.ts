@@ -1,0 +1,176 @@
+import { describe, expect, it } from 'vitest';
+import { parseConversationalCommand } from './intentParser';
+import { applyConversationalEditToImageData, applyDirectionalLightToImageData } from './parametricEffects';
+import { combineRegionMasks, createSpatialMask } from './regionResolver';
+import { AiEditOperation } from './types';
+
+function makeImageData(w: number, h: number, r = 100, g = 100, b = 100): ImageData {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+    data[i + 3] = 255;
+  }
+  return { data, width: w, height: h, colorSpace: 'srgb' } as ImageData;
+}
+
+describe('Phase 4: Intent Parser', () => {
+  it('parses localized exposure & magnitude ("Brighten the sky a little")', () => {
+    const res = parseConversationalCommand('Brighten the sky a little.');
+    expect(res.action).toBe('adjust');
+    expect(res.region).toEqual({ type: 'semantic', target: 'sky' });
+    expect(res.parameters.exposure).toBeGreaterThan(0);
+    expect(res.parameters.exposure!).toBeLessThan(0.4);
+    expect(res.requiresClarification).toBe(false);
+  });
+
+  it('parses spatial temperature ("Warm up the left side of the image")', () => {
+    const res = parseConversationalCommand('Warm up the left side of the image.');
+    expect(res.action).toBe('adjust');
+    expect(res.region).toEqual({ type: 'spatial', target: 'left_half' });
+    expect(res.parameters.temperature).toBeGreaterThan(0);
+  });
+
+  it('parses region exclusions ("Make the subject brighter but keep the background unchanged")', () => {
+    const res = parseConversationalCommand('Make the subject brighter but keep the background unchanged.');
+    expect(res.action).toBe('adjust');
+    expect(res.region.type).toBe('combined');
+    if (res.region.type === 'combined') {
+      expect(res.region.op).toBe('exclude');
+      expect(res.region.left).toEqual({ type: 'semantic', target: 'subject' });
+      expect(res.region.right).toEqual({ type: 'semantic', target: 'background' });
+    }
+    expect(res.parameters.exposure).toBeGreaterThan(0);
+  });
+
+  it('parses lighting presets ("Make this look like golden hour" & "more cinematic")', () => {
+    const gh = parseConversationalCommand('Make this look like golden hour.');
+    expect(gh.action).toBe('preset');
+    expect(gh.presetName).toBe('Golden Hour');
+    expect(gh.parameters.temperature).toBeGreaterThan(0);
+
+    const cin = parseConversationalCommand('Make the image more cinematic.');
+    expect(cin.action).toBe('preset');
+    expect(cin.presetName).toBe('Cinematic');
+    expect(cin.effects?.vignette).toBeLessThan(0);
+  });
+
+  it('parses directional lighting ("Add soft light coming from the upper left")', () => {
+    const res = parseConversationalCommand('Add soft light coming from the upper left.');
+    expect(res.action).toBe('lighting');
+    expect(res.lighting?.direction).toBe('top_left');
+    expect(res.lighting?.softness).toBeGreaterThanOrEqual(0.8);
+    expect(res.lighting?.intensity).toBeGreaterThan(0);
+  });
+
+  it('parses blur, highlights on face, cooler shadows, and undo', () => {
+    const blur = parseConversationalCommand('Make the background more blurred.');
+    expect(blur.effects?.blur).toBeGreaterThan(0);
+    expect(blur.region).toEqual({ type: 'semantic', target: 'background' });
+
+    const hl = parseConversationalCommand('Reduce the highlights on the face.');
+    expect(hl.parameters.highlights).toBeLessThan(0);
+    expect(hl.region).toEqual({ type: 'semantic', target: 'face' });
+
+    const cool = parseConversationalCommand('Make the shadows cooler.');
+    expect(cool.parameters.temperature).toBeLessThan(0);
+
+    const undo = parseConversationalCommand('Undo the last lighting adjustment.');
+    expect(undo.action).toBe('undo');
+  });
+
+  it('parses relative refinement referencing previous Edit Card', () => {
+    const prevOp: AiEditOperation = {
+      id: 'op-1',
+      kind: 'relight',
+      operationName: 'Preset: Golden Hour',
+      enabled: true,
+      targetLayerId: 'l1',
+      region: { x: 0, y: 0, width: 100, height: 100 },
+      maskData: new Uint8Array(100 * 100),
+      maskPreviewUrl: '',
+      maskAreaPercent: 100,
+      segmentationMethod: 'Global',
+      inpaintingModel: 'Parametric',
+      processingMode: 'balanced',
+      parameters: { dilation: 0, feather: 0, includeShadow: false },
+      seed: 0,
+      processingTimeMs: 1,
+      resolutionProcessed: '100x100',
+      isGenerative: false,
+      aiFootprintEstimate: '0',
+      status: 'completed',
+      variants: [],
+      activeVariantIndex: 0,
+      createdAt: Date.now(),
+      conversational: {
+        rawCommand: 'Make this look like golden hour',
+        interpretedSummary: 'Apply Golden Hour',
+        operationType: 'preset',
+        regionLabel: 'Entire Image',
+        regionSpec: { type: 'global', target: 'entire_image' },
+        executionType: 'parametric',
+        adjustments: { temperature: 28 },
+        intensityScale: 1.0,
+        pixelGeneration: 'None',
+      },
+    };
+
+    const res = parseConversationalCommand('Make the previous edit slightly less intense.', {
+      previousConversationalOps: [prevOp],
+    });
+    expect(res.action).toBe('refine');
+    expect(res.referenceOpId).toBe('op-1');
+    expect(res.refineDelta?.intensityMultiplier).toBeLessThan(1);
+  });
+
+  it('asks for clarification on unsupported or ambiguous commands without hallucinating', () => {
+    const unsupported = parseConversationalCommand('Turn the dog into a spaceship');
+    expect(unsupported.requiresClarification).toBe(true);
+
+    const ambiguous = parseConversationalCommand('Do something to the sky');
+    expect(ambiguous.requiresClarification).toBe(true);
+  });
+});
+
+describe('Phase 4: Region Resolver & Parametric Effects', () => {
+  it('generates spatial masks and supports intersect / exclude algebra', () => {
+    const left = createSpatialMask(20, 20, 'left_half');
+    const top = createSpatialMask(20, 20, 'top_half');
+    expect(left[0]).toBeGreaterThan(200);
+    expect(left[19]).toBeLessThan(50);
+
+    const inter = combineRegionMasks('intersect', left, top);
+    expect(inter[0]).toBeGreaterThan(200); // top-left
+    expect(inter[19 * 20 + 0]).toBeLessThan(50); // bottom-left
+
+    const excl = combineRegionMasks('exclude', left, top);
+    expect(excl[0]).toBeLessThan(50); // top-left excluded
+    expect(excl[19 * 20 + 0]).toBeGreaterThan(200); // bottom-left kept
+  });
+
+  it('applies localized adjustments strictly inside mask and preserves unmasked pixels', () => {
+    const img = makeImageData(10, 10, 100, 100, 100);
+    const mask = new Uint8Array(100);
+    mask[0] = 255; // only pixel (0,0) masked
+
+    applyConversationalEditToImageData(img, { exposure: 1.0 }, undefined, undefined, mask, 1.0);
+    expect(img.data[0]).toBeGreaterThan(150); // masked pixel brightened
+    expect(img.data[4]).toBe(100); // unmasked pixel (1,0) untouched
+  });
+
+  it('applies 2D directional light stronger near light origin than far corner', () => {
+    const img = makeImageData(20, 20, 100, 100, 100);
+    applyDirectionalLightToImageData(img, {
+      direction: 'top_left',
+      intensity: 0.6,
+      softness: 0.8,
+      warmth: 20,
+      falloff: 1.0,
+    });
+    const topLeftR = img.data[0];
+    const bottomRightR = img.data[(19 * 20 + 19) * 4];
+    expect(topLeftR).toBeGreaterThan(bottomRightR);
+  });
+});

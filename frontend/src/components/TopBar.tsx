@@ -45,6 +45,7 @@ interface TopBarProps {
   onOpenProjects: () => void;
   onSaveProject: () => void;
   onExport: (format: 'image/png' | 'image/jpeg' | 'image/webp') => void;
+  onExportDisclosure?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onZoomIn: () => void;
@@ -162,6 +163,11 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
             <button style={btnStyle} onClick={() => props.onExport('image/webp')} disabled={!doc} title="Export WebP">
               WebP
             </button>
+            {props.onExportDisclosure && (
+              <button style={btnStyle} onClick={props.onExportDisclosure} disabled={!doc} title="Export Optional AI Disclosure JSON">
+                AI Log
+              </button>
+            )}
           </div>
           {autosaveStatus && (
             <span style={{ fontSize: 10, color: '#71717a', marginLeft: 6 }}>{autosaveStatus}</span>

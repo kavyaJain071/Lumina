@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { compositeDocument } from '../engine/compositor';
+import { compositeDocument, getWorkingLayerCanvas } from '../engine/compositor';
 import { paintBrushDab } from '../engine/masking';
 import {
   combineSelections,
@@ -7,6 +7,7 @@ import {
   createMagicWandMask,
   createPolygonMask,
   createRectMask,
+  paintSelectionDab,
   renderSelectionOverlay,
 } from '../engine/selection';
 import { segmentWithSam } from '../engine/smartRemove';
@@ -41,7 +42,11 @@ interface CanvasViewportProps {
   onPickColor: (hex: string) => void;
   onDropFiles: (files: FileList) => void;
   smartRemoveSensitivity?: number;
-  onSmartRemoveSegmented?: (confidence: number, method: string) => void;
+  showSelectionMaskOverlay?: boolean;
+  smartRemoveStatus?: { busy: boolean; stageLabel: string; onCancel?: () => void };
+  onSmartRemoveSegmentStart?: () => AbortSignal;
+  onSmartRemoveSegmentError?: (errMsg: string) => void;
+  onSmartRemoveSegmented?: (confidence: number, method: string, rawMask?: Uint8Array) => void;
 }
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
@@ -61,6 +66,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onPickColor,
   onDropFiles,
   smartRemoveSensitivity = 36,
+  showSelectionMaskOverlay = false,
+  smartRemoveStatus,
+  onSmartRemoveSegmentStart,
+  onSmartRemoveSegmentError,
   onSmartRemoveSegmented,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -171,7 +180,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       compositeDocument(doc, bctx, { skipAdjustments: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.layers, doc.width, doc.height, doc.beforeAfter]);
+  }, [doc.layers, doc.aiOperations, doc.width, doc.height, doc.beforeAfter]);
 
   // Animate marching ants & overlay previews (grid, mask rubylith, selection, lasso, crop)
   useEffect(() => {
@@ -188,8 +197,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const ctx = ov.getContext('2d')!;
       ctx.clearRect(0, 0, doc.width, doc.height);
 
-      // 1. Selection marching ants + bounding box when Smart Remove is active
+      // 1. Selection marching ants + optional rubylith mask overlay + bounding box
       if (doc.selection?.active) {
+        if (showSelectionMaskOverlay) {
+          const ovImg = ctx.getImageData(0, 0, doc.width, doc.height);
+          const selMask = doc.selection.mask;
+          for (let px = 0, p = 0; px < selMask.length; px++, p += 4) {
+            const val = selMask[px] / 255;
+            if (val > 0.02) {
+              ovImg.data[p] = 59;
+              ovImg.data[p + 1] = 130;
+              ovImg.data[p + 2] = 246;
+              ovImg.data[p + 3] = Math.round(val * 115);
+            }
+          }
+          ctx.putImageData(ovImg, 0, 0);
+        }
         renderSelectionOverlay(ctx, doc.selection, offset);
         if (activeTool === 'smart-remove' && doc.selection.bounds.width > 0) {
           ctx.save();
@@ -323,10 +346,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       // 5. Brush cursor preview
       if (
         cursorDocPos &&
-        (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'mask-brush')
+        (activeTool === 'brush' ||
+          activeTool === 'eraser' ||
+          activeTool === 'mask-brush' ||
+          activeTool === 'selection-brush-add' ||
+          activeTool === 'selection-brush-sub')
       ) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.strokeStyle =
+          activeTool === 'selection-brush-add'
+            ? '#60a5fa'
+            : activeTool === 'selection-brush-sub'
+              ? '#f87171'
+              : 'rgba(255,255,255,0.85)';
         ctx.lineWidth = 1 / doc.zoom;
         ctx.beginPath();
         ctx.arc(cursorDocPos.x, cursorDocPos.y, brush.size / 2, 0, Math.PI * 2);
@@ -351,6 +383,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     cursorDocPos,
     pendingCrop,
     brush.size,
+    showSelectionMaskOverlay,
   ]);
 
   const clientToDoc = (clientX: number, clientY: number): Point => {
@@ -370,6 +403,30 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const snapVal = (v: number) => (doc.snapToGrid ? Math.round(v / 32) * 32 : Math.round(v));
 
   const applyBrushStroke = (pt: Point, isStart: boolean) => {
+    if (activeTool === 'selection-brush-add' || activeTool === 'selection-brush-sub') {
+      const mode = activeTool === 'selection-brush-add' ? 'add' : 'subtract';
+      const pts = isStart || !lastBrushPtRef.current ? [pt] : interpolatePts(lastBrushPtRef.current, pt, Math.max(1, brush.size / 6));
+      lastBrushPtRef.current = pt;
+      onUpdateDoc((d) => {
+        let nextSel = d.selection;
+        for (const p of pts) {
+          nextSel = paintSelectionDab(
+            nextSel,
+            d.width,
+            d.height,
+            p.x,
+            p.y,
+            brush.size,
+            brush.hardness,
+            brush.opacity,
+            mode
+          );
+        }
+        return { ...d, selection: nextSel };
+      });
+      return;
+    }
+
     const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId);
     if (!activeLayer || activeLayer.locked) return;
 
@@ -428,6 +485,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       e.currentTarget.setPointerCapture?.(e.pointerId);
       panOriginRef.current = { x: e.clientX, y: e.clientY, panX: doc.panX, panY: doc.panY };
       setInteractionMode('pan');
+      return;
+    }
+
+    if (activeTool === 'none') {
       return;
     }
 
@@ -507,7 +568,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
-    if (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'mask-brush') {
+    if (
+      activeTool === 'brush' ||
+      activeTool === 'eraser' ||
+      activeTool === 'mask-brush' ||
+      activeTool === 'selection-brush-add' ||
+      activeTool === 'selection-brush-sub'
+    ) {
       e.currentTarget.setPointerCapture?.(e.pointerId);
       setInteractionMode('brush');
       applyBrushStroke(pt, true);
@@ -632,11 +699,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (prevMode === 'brush') {
       lastBrushPtRef.current = null;
       const label =
-        activeTool === 'mask-brush' || editingMask
-          ? 'Paint Mask'
-          : activeTool === 'eraser'
-            ? 'Eraser Stroke'
-            : 'Brush Stroke';
+        activeTool === 'selection-brush-add'
+          ? 'Refine Selection (+)'
+          : activeTool === 'selection-brush-sub'
+            ? 'Refine Selection (-)'
+            : activeTool === 'mask-brush' || editingMask
+              ? 'Paint Mask'
+              : activeTool === 'eraser'
+                ? 'Eraser Stroke'
+                : 'Brush Stroke';
       onUpdateDoc((d) => d, label);
       return;
     }
@@ -694,17 +765,27 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         if (activeLayer?.canvas) {
           const isNegative = selectionMode === 'subtract';
           const label: 1 | 0 = isNegative ? 0 : 1;
-          const pts =
-            lassoPoints.length > 2
-              ? [
-                  { x: dragStart.x, y: dragStart.y, label },
-                  { x: dragCurrent.x, y: dragCurrent.y, label },
-                ]
-              : [{ x: dragStart.x, y: dragStart.y, label }];
-          segmentWithSam({ layerCanvas: activeLayer.canvas, points: pts })
+          const pts = (() => {
+            if (lassoPoints.length <= 2) {
+              return [{ x: dragStart.x, y: dragStart.y, label }];
+            }
+            const maxPts = 6;
+            const step = Math.max(1, Math.floor((lassoPoints.length - 1) / (maxPts - 1)));
+            const sampled: { x: number; y: number; label: 1 | 0 }[] = [];
+            for (let i = 0; i < lassoPoints.length && sampled.length < maxPts; i += step) {
+              sampled.push({ x: lassoPoints[i].x, y: lassoPoints[i].y, label });
+            }
+            return sampled;
+          })();
+          const segSignal = onSmartRemoveSegmentStart?.();
+          const workingCanvas = getWorkingLayerCanvas(doc, activeLayer);
+          segmentWithSam({ layerCanvas: workingCanvas, points: pts, signal: segSignal })
             .then((samRes) => {
               const best = samRes.candidates[0];
-              if (!best) return;
+              if (!best) {
+                onSmartRemoveSegmentError?.('SAM returned no object mask at that point. Try clicking directly on the object.');
+                return;
+              }
               const nextSel = combineSelections(
                 doc.selection,
                 best.mask,
@@ -713,11 +794,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 selectionMode,
                 selectionFeather
               );
-              onSmartRemoveSegmented?.(best.confidence, `${samRes.modelUsed} (${samRes.device})`);
+              onSmartRemoveSegmented?.(best.confidence, `${samRes.modelUsed} (${samRes.device})`, best.mask);
               onUpdateDoc((d) => ({ ...d, selection: nextSel }), 'SAM Object Selection');
             })
             .catch((err) => {
-              onSmartRemoveSegmented?.(0, `SAM Error: ${err instanceof Error ? err.message : String(err)}`);
+              if (err instanceof DOMException && err.name === 'AbortError') return;
+              const msg = err instanceof Error ? err.message : String(err);
+              console.error('[SmartRemove] SAM segmentation failed:', err);
+              onSmartRemoveSegmentError?.(msg);
             });
         }
       }
@@ -737,7 +821,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? 'zoom-in'
           : activeTool === 'move'
             ? 'move'
-            : 'crosshair';
+            : activeTool === 'none'
+              ? 'default'
+              : 'crosshair';
 
   return (
     <div
@@ -872,6 +958,62 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
         />
       </div>
+
+      {/* Smart Remove Live Canvas Status Pill */}
+      {smartRemoveStatus?.busy && (
+        <div
+          data-testid="smart-remove-canvas-loader"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            top: 26,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            backgroundColor: 'rgba(24,24,27,0.94)',
+            border: '1px solid #3b82f6',
+            borderRadius: 20,
+            padding: '6px 12px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            zIndex: 25,
+            boxShadow: '0 4px 16px rgba(0,0,0,0.45)',
+          }}
+        >
+          <span
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: '50%',
+              border: '2px solid #3b82f6',
+              borderTopColor: 'transparent',
+              display: 'inline-block',
+              animation: 'spin 0.8s linear infinite',
+            }}
+          />
+          <span style={{ fontSize: 11, fontWeight: 600, color: '#e4e4e7' }}>
+            {smartRemoveStatus.stageLabel}
+          </span>
+          {smartRemoveStatus.onCancel && (
+            <button
+              type="button"
+              onClick={smartRemoveStatus.onCancel}
+              style={{
+                background: '#7f1d1d',
+                border: '1px solid #ef4444',
+                color: '#fecaca',
+                borderRadius: 10,
+                padding: '2px 8px',
+                fontSize: 10,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Before/After Split Slider */}
       {doc.beforeAfter && (

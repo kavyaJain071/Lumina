@@ -1,4 +1,5 @@
 export type ToolId =
+  | 'none'
   | 'move'
   | 'marquee-rect'
   | 'marquee-ellipse'
@@ -6,6 +7,8 @@ export type ToolId =
   | 'polygonal-lasso'
   | 'magic-wand'
   | 'smart-remove'
+  | 'selection-brush-add'
+  | 'selection-brush-sub'
   | 'brush'
   | 'eraser'
   | 'mask-brush'
@@ -164,6 +167,122 @@ export interface HistoryEntry {
 
 export type InpaintMode = 'fast' | 'balanced' | 'quality';
 
+export type SmartRemoveStage =
+  | 'idle'
+  | 'waiting_for_input'
+  | 'analyzing_image'
+  | 'detecting_object'
+  | 'generating_selection'
+  | 'selection_ready'
+  | 'refining_selection'
+  | 'preparing_removal'
+  | 'removing_object'
+  | 'reconstructing_background'
+  | 'applying_result'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type SpatialTarget =
+  | 'left_half'
+  | 'right_half'
+  | 'top_half'
+  | 'bottom_half'
+  | 'center'
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right'
+  | 'left_third'
+  | 'center_third'
+  | 'right_third'
+  | 'top_third'
+  | 'middle_third'
+  | 'bottom_third';
+
+export type SemanticTarget =
+  | 'sky'
+  | 'subject'
+  | 'background'
+  | 'person'
+  | 'face'
+  | 'foreground';
+
+export type GlobalTarget = 'entire_image' | 'current_layer' | 'current_selection';
+
+export type RegionSpec =
+  | { type: 'global'; target: GlobalTarget }
+  | { type: 'spatial'; target: SpatialTarget }
+  | { type: 'semantic'; target: SemanticTarget }
+  | { type: 'combined'; op: 'intersect' | 'union' | 'exclude'; left: RegionSpec; right: RegionSpec };
+
+export type LightDirection =
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right'
+  | 'top'
+  | 'bottom'
+  | 'left'
+  | 'right'
+  | 'center';
+
+export interface DirectionalLightParams {
+  direction: LightDirection;
+  intensity: number; // -1.0 to 1.0 (typically 0.1 to 0.8)
+  softness: number; // 0.1 to 1.0
+  warmth: number; // -100 to 100
+  falloff: number; // 0.2 to 2.0
+}
+
+export interface LocalEffectParams {
+  blur?: number; // 0 to 25 px
+  sharpen?: number; // 0 to 100
+  vignette?: number; // -100 to 100 (negative = dark edges)
+  rain?: number; // 0 to 100 (parametric rain streaks + overcast atmosphere)
+}
+
+export type ExecutionClassification = 'parametric' | 'ai-assisted' | 'generative' | 'hybrid';
+
+export interface ConversationalSubOperation {
+  id: string;
+  operationType: string;
+  label: string;
+  regionLabel: string;
+  regionSpec: RegionSpec;
+  maskData: Uint8Array;
+  maskPreviewUrl: string;
+  maskAreaPercent: number;
+  segmentationMethod: string;
+  executionType: ExecutionClassification;
+  adjustments: Partial<BasicAdjustments>;
+  lighting?: DirectionalLightParams;
+  effects?: LocalEffectParams;
+  enabled: boolean;
+  intensityScale: number;
+  modelUsed?: string;
+}
+
+export interface ConversationalEditMetadata {
+  rawCommand: string;
+  interpretedSummary: string;
+  operationType: string;
+  regionLabel: string;
+  regionSpec: RegionSpec;
+  executionType: ExecutionClassification;
+  adjustments: Partial<BasicAdjustments>;
+  lighting?: DirectionalLightParams;
+  effects?: LocalEffectParams;
+  presetName?: string;
+  intensityScale: number; // 0.1 to 2.0, default 1.0
+  pixelGeneration: 'None' | 'AI-Generated';
+  modelUsed?: string;
+  parserSource?: 'slm' | 'rule-based-fallback';
+  slmModelId?: string;
+  isPreview?: boolean;
+  subOperations?: ConversationalSubOperation[];
+}
+
 export interface AiInpaintVariant {
   id: string;
   seed: number;
@@ -200,6 +319,7 @@ export interface AiEditOperation {
   variants: AiInpaintVariant[];
   activeVariantIndex: number;
   createdAt: number;
+  conversational?: ConversationalEditMetadata;
 }
 
 export interface DocumentTab {

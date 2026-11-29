@@ -124,23 +124,40 @@ export function createApp() {
     }
   });
 
-  app.post('/api/ai/segment', async (req, res) => {
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
+  app.get('/api/ai/slm/status', async (_req, res) => {
     try {
-      const r = await fetch(`${AI_SERVICE_URL}/segment`, {
+      const r = await fetch(`${AI_SERVICE_URL}/slm/status`);
+      const data = await r.json();
+      res.status(r.status).json(data);
+    } catch (err) {
+      res.json({ enabled: false, loaded: false, fallbackActive: true, details: String(err) });
+    }
+  });
+
+  app.post('/api/ai/parse-intent', async (req, res) => {
+    try {
+      const r = await fetch(`${AI_SERVICE_URL}/parse-intent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
         body: JSON.stringify(req.body),
       });
       const data = await r.json();
       res.status(r.status).json(data);
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') {
-        res.status(499).json({ error: 'Segmentation cancelled' });
-        return;
-      }
+      res.json({ usedSlm: false, fallbackRequired: true, reason: String(err) });
+    }
+  });
+
+  app.post('/api/ai/segment', async (req, res) => {
+    try {
+      const r = await fetch(`${AI_SERVICE_URL}/segment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+      });
+      const data = await r.json();
+      res.status(r.status).json(data);
+    } catch (err) {
       res.status(503).json({
         error: 'Python AI segmentation service (SAM) is unavailable',
         details: String(err),
@@ -149,26 +166,18 @@ export function createApp() {
   });
 
   app.post('/api/ai/inpaint', async (req, res) => {
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
-
     // If caller sends full imageBase64 + maskBase64 (PNG), forward to real Python LaMa service
     if (req.body?.imageBase64 && req.body?.maskBase64) {
       try {
         const r = await fetch(`${AI_SERVICE_URL}/inpaint`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
           body: JSON.stringify(req.body),
         });
         const data = await r.json();
         res.status(r.status).json(data);
         return;
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') {
-          res.status(499).json({ error: 'Inpainting cancelled' });
-          return;
-        }
         res.status(503).json({
           error: 'Python AI inpainting service (LaMa) is unavailable. Start ai-service on port 8000.',
           details: String(err),

@@ -273,6 +273,66 @@ export function invertSelection(sel: SelectionState): SelectionState | null {
   };
 }
 
+/**
+ * Paints a circular dab (add or subtract) directly onto a selection mask
+ * respecting brush size, hardness, and opacity, and returns an updated SelectionState.
+ */
+export function paintSelectionDab(
+  existing: SelectionState | null,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  brushSize: number,
+  hardness: number,
+  opacity: number,
+  mode: 'add' | 'subtract'
+): SelectionState | null {
+  const mask = existing?.mask && existing.mask.length === width * height
+    ? new Uint8Array(existing.mask)
+    : new Uint8Array(width * height);
+
+  const r = Math.max(1, brushSize / 2);
+  const hard = Math.max(0, Math.min(1, hardness / 100));
+  const op = Math.max(0.05, Math.min(1, opacity / 100));
+  const x0 = Math.max(0, Math.floor(x - r - 1));
+  const y0 = Math.max(0, Math.floor(y - r - 1));
+  const x1 = Math.min(width - 1, Math.ceil(x + r + 1));
+  const y1 = Math.min(height - 1, Math.ceil(y + r + 1));
+
+  for (let py = y0; py <= y1; py++) {
+    const dy = py + 0.5 - y;
+    const row = py * width;
+    for (let px = x0; px <= x1; px++) {
+      const dx = px + 0.5 - x;
+      const dist = Math.hypot(dx, dy);
+      if (dist > r) continue;
+      let falloff = 1;
+      if (hard < 0.99 && dist > r * hard) {
+        falloff = Math.max(0, 1 - (dist - r * hard) / Math.max(0.001, r * (1 - hard)));
+      }
+      const strength = falloff * op * 255;
+      const idx = row + px;
+      if (mode === 'add') {
+        mask[idx] = Math.min(255, Math.max(mask[idx], Math.round(strength)));
+      } else {
+        mask[idx] = Math.max(0, Math.round(mask[idx] - strength));
+      }
+    }
+  }
+
+  const bounds = computeBounds(mask, width, height);
+  if (!bounds.hasPixels) return null;
+  return {
+    active: true,
+    mask,
+    width,
+    height,
+    bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+    feather: existing?.feather ?? 0,
+  };
+}
+
 export function featherMaskInPlace(mask: Uint8Array, width: number, height: number, radius: number): void {
   const r = Math.max(1, Math.round(radius));
   const temp = new Uint8Array(mask.length);

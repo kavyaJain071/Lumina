@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  MousePointer2,
   Move,
   Square,
   Circle,
@@ -30,6 +31,7 @@ interface LeftToolbarProps {
 }
 
 const TOOLS: { id: ToolId; label: string; shortcut: string; icon: React.ReactNode }[] = [
+  { id: 'none', label: 'No Tool (Pointer)', shortcut: 'Esc', icon: <MousePointer2 size={16} /> },
   { id: 'move', label: 'Move Tool', shortcut: 'V', icon: <Move size={16} /> },
   { id: 'marquee-rect', label: 'Rectangular Marquee', shortcut: 'M', icon: <Square size={16} /> },
   { id: 'marquee-ellipse', label: 'Elliptical Marquee', shortcut: 'Shift+M', icon: <Circle size={16} /> },

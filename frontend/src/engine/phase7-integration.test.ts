@@ -1,0 +1,266 @@
+import { describe, expect, it } from 'vitest';
+import { getLayerStateSignature } from './compositor';
+import { applyHistoryIndex, createSnapshot, pushHistory } from './history';
+import { planConversationalOperations } from './operationPlanner';
+import { buildAiDisclosureReport, serializeDocument } from './projectSerializer';
+import { createRectMask, paintSelectionDab } from './selection';
+import { AiEditOperation, DEFAULT_ADJUSTMENTS, DocumentTab, Layer } from './types';
+
+function makeMockCanvas(width = 100, height = 100): HTMLCanvasElement {
+  const ctx = {
+    drawImage: () => undefined,
+  };
+  return {
+    width,
+    height,
+    toDataURL: () =>
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    getContext: () => ctx,
+  } as unknown as HTMLCanvasElement;
+}
+
+function withMockDocument<T>(fn: () => T): T {
+  const origDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = {
+    createElement: () => makeMockCanvas(100, 100),
+  };
+  try {
+    return fn();
+  } finally {
+    if (origDoc === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = origDoc;
+    }
+  }
+}
+
+function makeTestDoc(aiOperations: AiEditOperation[] = []): DocumentTab {
+  const layer: Layer = {
+    id: 'layer-1',
+    name: 'Background',
+    type: 'raster',
+    visible: true,
+    locked: false,
+    opacity: 100,
+    fill: 100,
+    blendMode: 'normal',
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+    adjustments: { ...DEFAULT_ADJUSTMENTS },
+    parentId: null,
+    canvas: makeMockCanvas(100, 100),
+  };
+
+  return {
+    id: 'doc-1',
+    name: 'integration-test.png',
+    width: 100,
+    height: 100,
+    layers: [layer],
+    activeLayerId: 'layer-1',
+    aiOperations,
+    selection: null,
+    history: [],
+    historyIndex: -1,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    showGrid: false,
+    showRulers: false,
+    snapToGrid: false,
+    beforeAfter: false,
+    beforeAfterSplit: 0.5,
+    dirty: false,
+  };
+}
+
+function makeSmartRemoveOp(overrides: Partial<AiEditOperation> = {}): AiEditOperation {
+  return {
+    id: 'sr-1',
+    kind: 'smart-remove',
+    operationName: 'Smart Remove',
+    enabled: true,
+    targetLayerId: 'layer-1',
+    region: { x: 10, y: 10, width: 30, height: 30 },
+    maskData: new Uint8Array(100 * 100),
+    maskPreviewUrl: 'data:image/png;base64,AAAA',
+    maskAreaPercent: 9,
+    segmentationMethod: 'SAM (facebook/sam-vit-base)',
+    confidence: 0.94,
+    inpaintingModel: 'LaMa (big-lama)',
+    processingMode: 'balanced',
+    parameters: { dilation: 4, feather: 6, includeShadow: false },
+    seed: 42,
+    processingTimeMs: 320,
+    resolutionProcessed: '100x100',
+    isGenerative: true,
+    aiFootprintEstimate: '9%',
+    status: 'completed',
+    variants: [
+      { id: 'v1', seed: 42, label: 'Balanced #1', patchCanvas: makeMockCanvas(30, 30) },
+      { id: 'v2', seed: 99, label: 'Balanced #2', patchCanvas: makeMockCanvas(30, 30) },
+    ],
+    activeVariantIndex: 0,
+    createdAt: Date.now(),
+    ...overrides,
+  };
+}
+
+function makeConversationalOp(overrides: Partial<AiEditOperation> = {}): AiEditOperation {
+  return {
+    id: 'conv-1',
+    kind: 'relight',
+    operationName: 'Warm sky & brighten subject',
+    enabled: true,
+    targetLayerId: 'layer-1',
+    region: { x: 0, y: 0, width: 100, height: 100 },
+    maskData: new Uint8Array(100 * 100),
+    maskPreviewUrl: 'data:image/png;base64,BBBB',
+    maskAreaPercent: 100,
+    segmentationMethod: 'Semantic (Sky, Subject)',
+    inpaintingModel: 'Parametric Engine',
+    processingMode: 'balanced',
+    parameters: { dilation: 0, feather: 0, includeShadow: false },
+    seed: 0,
+    processingTimeMs: 12,
+    resolutionProcessed: '100x100',
+    isGenerative: false,
+    aiFootprintEstimate: '0%',
+    status: 'completed',
+    variants: [{ id: 'cv1', seed: 0, label: 'Parametric', patchCanvas: makeMockCanvas(100, 100) }],
+    activeVariantIndex: 0,
+    createdAt: Date.now(),
+    conversational: {
+      rawCommand: 'Warm the sky and brighten the subject',
+      interpretedSummary: '2 coordinated parametric edits',
+      operationType: 'grouped_plan',
+      regionLabel: 'Sky, Subject',
+      regionSpec: { type: 'global', target: 'entire_image' },
+      executionType: 'parametric',
+      adjustments: { temperature: 18, exposure: 0.3 },
+      intensityScale: 1.0,
+      pixelGeneration: 'None',
+      isPreview: false,
+    },
+    ...overrides,
+  };
+}
+
+describe('Phase 7 E2E Integration Workflows', () => {
+  it('Workflow A: Unified history snapshot & undo/redo track adjustments and committed AI ops while excluding previews', () => {
+    withMockDocument(() => {
+      const committedOp = makeSmartRemoveOp();
+      const previewOp = makeConversationalOp({
+        id: 'conv-preview',
+        conversational: {
+          ...makeConversationalOp().conversational!,
+          isPreview: true,
+        },
+      });
+
+      let doc = pushHistory(makeTestDoc([]), 'Initial');
+      doc = {
+        ...doc,
+        aiOperations: [committedOp, previewOp],
+        layers: [{ ...doc.layers[0], adjustments: { ...doc.layers[0].adjustments, exposure: 0.45 } }],
+      };
+      doc = pushHistory(doc, 'Adjust exposure + Smart Remove');
+
+      const snap = createSnapshot(doc);
+      expect(snap.layers[0].adjustments.exposure).toBe(0.45);
+      expect(snap.aiOperations ?? []).toHaveLength(1);
+      expect((snap.aiOperations ?? [])[0].id).toBe('sr-1');
+
+      const undone = applyHistoryIndex(doc, doc.historyIndex - 1);
+      expect(undone.layers[0].adjustments.exposure).toBe(0);
+      expect(undone.aiOperations ?? []).toHaveLength(0);
+
+      const redone = applyHistoryIndex(undone, undone.historyIndex + 1);
+      expect(redone.layers[0].adjustments.exposure).toBe(0.45);
+      expect(redone.aiOperations ?? []).toHaveLength(1);
+    });
+  });
+
+  it('Workflow B: Selection mask refinement (add/subtract brush) + Smart Remove state signature', () => {
+    const rectMask = createRectMask(40, 40, 10, 10, 12, 12);
+    let sel = paintSelectionDab(
+      { active: true, mask: rectMask, width: 40, height: 40, bounds: { x: 10, y: 10, width: 12, height: 12 }, feather: 0 },
+      40,
+      40,
+      25,
+      25,
+      4,
+      100,
+      100,
+      'add'
+    );
+    expect(sel).not.toBeNull();
+    expect(sel!.mask[25 * 40 + 25]).toBe(255);
+
+    sel = paintSelectionDab(sel, 40, 40, 15, 15, 3, 100, 100, 'subtract');
+    expect(sel).not.toBeNull();
+    expect(sel!.mask[15 * 40 + 15]).toBe(0);
+
+    const docBefore = makeTestDoc([]);
+    const sigBefore = getLayerStateSignature(docBefore, 'layer-1');
+    const docAfter = makeTestDoc([makeSmartRemoveOp()]);
+    const sigAfter = getLayerStateSignature(docAfter, 'layer-1');
+    expect(sigAfter).not.toBe(sigBefore);
+  });
+
+  it('Workflow C: Compound conversational plan + targeted intensity refinement', () => {
+    const plan = planConversationalOperations('Warm the sky and increase contrast');
+    expect(plan.action).toBe('plan');
+    expect(plan.operations.length).toBeGreaterThanOrEqual(2);
+
+    const prevOp = makeConversationalOp();
+    const refine = planConversationalOperations('Make the previous edit slightly less intense', {
+      previousConversationalOps: [prevOp],
+    });
+    expect(refine.action).toBe('refine_plan');
+    expect(refine.refinement?.kind).toBe('scale_all');
+    expect(refine.refinement?.multiplier).toBeLessThan(1);
+  });
+
+  it('Workflow D: Conversational AI → Smart Remove ("Remove the person on the left and warm the sky")', () => {
+    const plan = planConversationalOperations('Remove the person on the left and warm the sky');
+    expect(plan.action).toBe('plan');
+
+    const removalOps = plan.operations.filter((op) => op.isRemoval);
+    const adjustOps = plan.operations.filter((op) => !op.isRemoval);
+
+    expect(removalOps).toHaveLength(1);
+    expect(removalOps[0].operationType).toBe('smart_remove');
+    expect(removalOps[0].isRemoval).toBe(true);
+
+    expect(adjustOps.length).toBeGreaterThanOrEqual(1);
+    expect(adjustOps[0].parameters.temperature).toBeGreaterThan(0);
+  });
+
+  it('Workflow E & F: Project serialization persists committed aiOperations and excludes previews', () => {
+    const committedSr = makeSmartRemoveOp();
+    const committedConv = makeConversationalOp();
+    const cancelledPreview = makeConversationalOp({
+      id: 'preview-cancelled',
+      conversational: {
+        ...makeConversationalOp().conversational!,
+        isPreview: true,
+      },
+    });
+
+    const doc = makeTestDoc([committedSr, committedConv, cancelledPreview]);
+    const serialized = serializeDocument(doc);
+
+    expect(serialized.aiOperations).toBeDefined();
+    expect(serialized.aiOperations).toHaveLength(2);
+    expect(serialized.aiOperations!.map((o) => o.id)).toEqual(['sr-1', 'conv-1']);
+    expect(serialized.aiOperations![0].variants[0].patchDataUrl).toContain('data:image/png');
+
+    const disclosure = buildAiDisclosureReport(doc);
+    expect(disclosure.originalImagePreserved).toBe(true);
+    expect(disclosure.operations).toHaveLength(2);
+  });
+});

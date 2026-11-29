@@ -12,10 +12,15 @@ import {
   Check,
 } from 'lucide-react';
 import { MaskValidation } from '../engine/smartRemove';
-import { AiEditOperation, DocumentTab, InpaintMode } from '../engine/types';
+import { AiEditOperation, BrushSettings, DocumentTab, InpaintMode, SmartRemoveStage, ToolId } from '../engine/types';
 
 interface SmartRemovePanelProps {
   doc: DocumentTab;
+  activeTool?: ToolId;
+  brush?: BrushSettings;
+  showMaskOverlay?: boolean;
+  hasOriginalAiMask?: boolean;
+  smartRemoveStage?: SmartRemoveStage;
   inpaintMode: InpaintMode;
   dilation: number;
   feather: number;
@@ -28,6 +33,12 @@ interface SmartRemovePanelProps {
   progressPct: number;
   progressStage: string;
   errorMsg: string | null;
+  onSelectTool?: (tool: ToolId) => void;
+  onChangeBrush?: (patch: Partial<BrushSettings>) => void;
+  onToggleMaskOverlay?: () => void;
+  onFeatherSelection?: (radius: number) => void;
+  onResetToAiMask?: () => void;
+  onRetryLastAction?: () => void;
   onChangeMode: (m: InpaintMode) => void;
   onChangeDilation: (v: number) => void;
   onChangeFeather: (v: number) => void;
@@ -36,6 +47,7 @@ interface SmartRemovePanelProps {
   onMorphSelection: (delta: number) => void;
   onCleanupSelection: () => void;
   onInvertSelection: () => void;
+  onClearSelection?: () => void;
   onRunRemove: () => void;
   onCancelRemove: () => void;
   onToggleOperation: (opId: string) => void;
@@ -63,7 +75,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
     errorMsg,
   } = props;
 
-  const aiOps: AiEditOperation[] = doc.aiOperations ?? [];
+  const aiOps: AiEditOperation[] = (doc.aiOperations ?? []).filter((op) => !op.conversational);
 
   return (
     <div style={{ padding: 10, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -151,20 +163,113 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
           </label>
         </div>
 
-        {/* Quick Mask Refinement Buttons */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
-          <button style={miniBtn} onClick={() => props.onMorphSelection(2)} disabled={!doc.selection}>
-            Grow +2
-          </button>
-          <button style={miniBtn} onClick={() => props.onMorphSelection(-2)} disabled={!doc.selection}>
-            Shrink -2
-          </button>
-          <button style={miniBtn} onClick={props.onCleanupSelection} disabled={!doc.selection}>
-            Cleanup
-          </button>
-          <button style={miniBtn} onClick={props.onInvertSelection} disabled={!doc.selection}>
-            Invert
-          </button>
+        {/* Quick Mask Refinement Tools (Brush Add/Subtract + Morphology) */}
+        <div style={{ marginBottom: 8, padding: 6, backgroundColor: '#1b1b20', borderRadius: 5, border: '1px solid #2e2e36' }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: '#a1a1aa', marginBottom: 5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>BOUNDARY REFINEMENT</span>
+            {props.onToggleMaskOverlay && (
+              <button
+                type="button"
+                style={{
+                  ...miniBtn,
+                  borderColor: props.showMaskOverlay ? '#3b82f6' : '#3f3f46',
+                  color: props.showMaskOverlay ? '#93c5fd' : '#a1a1aa',
+                }}
+                onClick={props.onToggleMaskOverlay}
+                disabled={!doc.selection}
+              >
+                {props.showMaskOverlay ? 'Hide Overlay' : 'Show Overlay'}
+              </button>
+            )}
+          </div>
+
+          {props.onSelectTool && (
+            <div style={{ display: 'flex', gap: 4, marginBottom: 6 }}>
+              <button
+                type="button"
+                onClick={() => props.onSelectTool?.(props.activeTool === 'selection-brush-add' ? 'smart-remove' : 'selection-brush-add')}
+                style={{
+                  ...miniBtn,
+                  flex: 1,
+                  borderColor: props.activeTool === 'selection-brush-add' ? '#3b82f6' : '#3f3f46',
+                  backgroundColor: props.activeTool === 'selection-brush-add' ? 'rgba(59,130,246,0.22)' : '#27272a',
+                  color: props.activeTool === 'selection-brush-add' ? '#93c5fd' : '#d4d4d8',
+                }}
+              >
+                + Paint Add
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onSelectTool?.(props.activeTool === 'selection-brush-sub' ? 'smart-remove' : 'selection-brush-sub')}
+                style={{
+                  ...miniBtn,
+                  flex: 1,
+                  borderColor: props.activeTool === 'selection-brush-sub' ? '#ef4444' : '#3f3f46',
+                  backgroundColor: props.activeTool === 'selection-brush-sub' ? 'rgba(239,68,68,0.2)' : '#27272a',
+                  color: props.activeTool === 'selection-brush-sub' ? '#fca5a5' : '#d4d4d8',
+                }}
+              >
+                - Paint Subtract
+              </button>
+            </div>
+          )}
+
+          {(props.activeTool === 'selection-brush-add' || props.activeTool === 'selection-brush-sub') && props.brush && props.onChangeBrush && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#a1a1aa' }}>
+                <span>Brush Size</span>
+                <span>{props.brush.size}px</span>
+              </div>
+              <input
+                type="range"
+                min={2}
+                max={120}
+                value={props.brush.size}
+                onChange={(e) => props.onChangeBrush?.({ size: Number(e.target.value) })}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#a1a1aa' }}>
+                <span>Brush Hardness</span>
+                <span>{props.brush.hardness}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={props.brush.hardness}
+                onChange={(e) => props.onChangeBrush?.({ hardness: Number(e.target.value) })}
+              />
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            <button style={miniBtn} onClick={() => props.onMorphSelection(2)} disabled={!doc.selection}>
+              Grow +2
+            </button>
+            <button style={miniBtn} onClick={() => props.onMorphSelection(-2)} disabled={!doc.selection}>
+              Shrink -2
+            </button>
+            {props.onFeatherSelection && (
+              <button style={miniBtn} onClick={() => props.onFeatherSelection?.(2)} disabled={!doc.selection}>
+                Feather +2
+              </button>
+            )}
+            <button style={miniBtn} onClick={props.onCleanupSelection} disabled={!doc.selection}>
+              Smooth
+            </button>
+            <button style={miniBtn} onClick={props.onInvertSelection} disabled={!doc.selection}>
+              Invert
+            </button>
+            {props.onResetToAiMask && (
+              <button style={miniBtn} onClick={props.onResetToAiMask} disabled={!props.hasOriginalAiMask}>
+                Reset AI
+              </button>
+            )}
+            {props.onClearSelection && (
+              <button style={miniBtn} onClick={props.onClearSelection} disabled={!doc.selection}>
+                Clear
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Engine Mode & Variants */}
@@ -195,18 +300,32 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
         </div>
 
         {errorMsg && (
-          <div style={{ fontSize: 10, color: '#f87171', marginBottom: 6 }}>{errorMsg}</div>
+          <div style={{ fontSize: 10, color: '#f87171', marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            <span>{errorMsg}</span>
+            {props.onRetryLastAction && (
+              <button type="button" style={miniBtn} onClick={props.onRetryLastAction}>
+                Retry
+              </button>
+            )}
+          </div>
         )}
 
         {/* Progress / Remove / Cancel */}
         {isProcessing ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 10, color: '#93c5fd', display: 'flex', justifyContent: 'space-between' }}>
-              <span>{progressStage}</span>
-              <span>{progressPct}%</span>
+              <span>{progressStage || props.smartRemoveStage || 'Processing...'}</span>
+              <span>{progressPct > 0 ? `${progressPct}%` : 'Active'}</span>
             </div>
             <div style={{ height: 5, backgroundColor: '#18181b', borderRadius: 3, overflow: 'hidden' }}>
-              <div style={{ width: `${progressPct}%`, height: '100%', backgroundColor: '#3b82f6', transition: 'width 0.15s' }} />
+              <div
+                style={{
+                  width: `${Math.max(15, progressPct)}%`,
+                  height: '100%',
+                  backgroundColor: '#3b82f6',
+                  transition: 'width 0.25s',
+                }}
+              />
             </div>
             <button
               onClick={props.onCancelRemove}

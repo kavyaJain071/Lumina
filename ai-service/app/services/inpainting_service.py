@@ -1,6 +1,6 @@
 import time
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
 from app.services.preprocessing import compute_padded_crop_box, encode_image_png_base64
@@ -18,13 +18,21 @@ class InpaintingService:
     ) -> dict:
         t0 = time.perf_counter()
         prepared_mask, area_pct = prepare_mask(raw_mask, dilation=dilation, feather=feather)
-        x0, y0, x1, y1 = compute_padded_crop_box(prepared_mask, image_rgba.width, image_rgba.height, pad=48)
+
+        # Dynamic context padding so LaMa sees enough surrounding background texture
+        ys, xs = np.where(prepared_mask > 10)
+        if ys.size == 0 or xs.size == 0:
+            raise ValueError("Mask is empty")
+        mask_span = max(int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
+        dynamic_pad = max(128, min(384, int(mask_span * 0.65)))
+        x0, y0, x1, y1 = compute_padded_crop_box(prepared_mask, image_rgba.width, image_rgba.height, pad=dynamic_pad)
 
         crop_rgb = image_rgba.crop((x0, y0, x1, y1)).convert("RGB")
         crop_mask = prepared_mask[y0:y1, x0:x1]
 
-        # Binary mask for LaMa (where > 10 is masked out for reconstruction)
-        lama_mask_pil = Image.fromarray(np.where(crop_mask > 10, 255, 0).astype(np.uint8), mode="L")
+        # Dilate LaMa's binary mask slightly (+2px) so it never samples anti-aliased object fringe pixels
+        lama_bin = Image.fromarray(np.where(crop_mask > 10, 255, 0).astype(np.uint8), mode="L")
+        lama_mask_pil = lama_bin.filter(ImageFilter.MaxFilter(size=5))
 
         lama = model_manager.get_lama()
         inpainted_rgb = lama(crop_rgb, lama_mask_pil)

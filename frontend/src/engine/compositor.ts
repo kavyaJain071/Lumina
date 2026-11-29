@@ -1,5 +1,6 @@
 import { applyBasicAdjustmentsToImageData, hasActiveAdjustments } from './adjustments';
 import { getEffectiveMaskAlpha } from './masking';
+import { applyConversationalEditToImageData } from './parametricEffects';
 import { BlendMode, DocumentTab, Layer } from './types';
 
 function blendModeToCompositeOp(mode: BlendMode): GlobalCompositeOperation {
@@ -13,6 +14,70 @@ function blendModeToCompositeOp(mode: BlendMode): GlobalCompositeOperation {
     default:
       return mode as GlobalCompositeOperation;
   }
+}
+
+export function getLayerStateSignature(doc: DocumentTab, layerId: string): string {
+  const ops = (doc.aiOperations ?? []).filter(
+    (op) => op.enabled && !op.conversational?.isPreview && op.targetLayerId === layerId
+  );
+  return `${layerId}:${ops.map((o) => `${o.id}@${o.activeVariantIndex}`).join(',')}`;
+}
+
+/**
+ * Returns a working canvas for `layer` with all committed, enabled AI operations
+ * (such as Smart Remove inpainting patches and prior conversational edits) applied.
+ */
+export function getWorkingLayerCanvas(doc: DocumentTab, layer: Layer): HTMLCanvasElement {
+  const w = doc.width;
+  const h = doc.height;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d')!;
+  if (!layer.canvas) return out;
+
+  ctx.drawImage(layer.canvas, layer.x, layer.y);
+
+  for (const op of doc.aiOperations ?? []) {
+    if (!op.enabled || op.conversational?.isPreview || op.targetLayerId !== layer.id) continue;
+    if (op.conversational) {
+      const subs = op.conversational.subOperations;
+      if (subs && subs.length > 0) {
+        const img = ctx.getImageData(0, 0, w, h);
+        for (const sub of subs) {
+          if (!sub.enabled) continue;
+          const maskAlpha = sub.maskData.length === w * h ? sub.maskData : null;
+          applyConversationalEditToImageData(
+            img,
+            sub.adjustments,
+            sub.lighting,
+            sub.effects,
+            maskAlpha,
+            sub.intensityScale * op.conversational.intensityScale
+          );
+        }
+        ctx.putImageData(img, 0, 0);
+      } else {
+        const img = ctx.getImageData(0, 0, w, h);
+        const maskAlpha = op.maskData.length === w * h ? op.maskData : null;
+        applyConversationalEditToImageData(
+          img,
+          op.conversational.adjustments,
+          op.conversational.lighting,
+          op.conversational.effects,
+          maskAlpha,
+          op.conversational.intensityScale
+        );
+        ctx.putImageData(img, 0, 0);
+      }
+      continue;
+    }
+    const variant = op.variants[op.activeVariantIndex];
+    if (variant) {
+      ctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
+    }
+  }
+  return out;
 }
 
 export function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
@@ -118,10 +183,42 @@ export function compositeDocument(
     sctx.clearRect(0, 0, width, height);
     sctx.drawImage(layer.canvas, layer.x, layer.y);
 
-    // Non-destructive AI Edit Operations (Smart Remove, etc.) applied strictly within their mask
+    // Non-destructive AI Edit Operations (Smart Remove & Conversational Relighting/Adjustments)
     if (!options.skipAdjustments && doc.aiOperations?.length) {
       for (const op of doc.aiOperations) {
         if (!op.enabled || op.targetLayerId !== layer.id) continue;
+        if (op.conversational) {
+          const subs = op.conversational.subOperations;
+          if (subs && subs.length > 0) {
+            const img = sctx.getImageData(0, 0, width, height);
+            for (const sub of subs) {
+              if (!sub.enabled) continue;
+              const maskAlpha = sub.maskData.length === width * height ? sub.maskData : null;
+              applyConversationalEditToImageData(
+                img,
+                sub.adjustments,
+                sub.lighting,
+                sub.effects,
+                maskAlpha,
+                sub.intensityScale * op.conversational.intensityScale
+              );
+            }
+            sctx.putImageData(img, 0, 0);
+          } else {
+            const img = sctx.getImageData(0, 0, width, height);
+            const maskAlpha = op.maskData.length === width * height ? op.maskData : null;
+            applyConversationalEditToImageData(
+              img,
+              op.conversational.adjustments,
+              op.conversational.lighting,
+              op.conversational.effects,
+              maskAlpha,
+              op.conversational.intensityScale
+            );
+            sctx.putImageData(img, 0, 0);
+          }
+          continue;
+        }
         const variant = op.variants[op.activeVariantIndex];
         if (!variant) continue;
         sctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);

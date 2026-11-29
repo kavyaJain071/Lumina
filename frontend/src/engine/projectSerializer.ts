@@ -1,5 +1,38 @@
 import { compositeDocument, generateLayerThumbnail } from './compositor';
-import { DEFAULT_ADJUSTMENTS, DocumentTab, Layer } from './types';
+import { AiEditOperation, DEFAULT_ADJUSTMENTS, DocumentTab, Layer } from './types';
+
+export interface SerializedAiOperation {
+  id: string;
+  kind: AiEditOperation['kind'];
+  operationName: string;
+  prompt?: string;
+  enabled: boolean;
+  targetLayerId: string;
+  region: AiEditOperation['region'];
+  maskPreviewUrl: string;
+  maskAreaPercent: number;
+  segmentationMethod: string;
+  confidence?: number;
+  inpaintingModel: string;
+  processingMode: AiEditOperation['processingMode'];
+  parameters: AiEditOperation['parameters'];
+  seed: number;
+  processingTimeMs: number;
+  resolutionProcessed: string;
+  isGenerative: boolean;
+  aiFootprintEstimate: string;
+  status: AiEditOperation['status'];
+  variants: { id: string; seed: number; label: string; patchDataUrl: string }[];
+  activeVariantIndex: number;
+  createdAt: number;
+  conversational?: Omit<NonNullable<AiEditOperation['conversational']>, 'subOperations'> & {
+    subOperations?: Array<
+      Omit<NonNullable<NonNullable<AiEditOperation['conversational']>['subOperations']>[number], 'maskData'> & {
+        maskDataUrl: string;
+      }
+    >;
+  };
+}
 
 export interface SerializedLayer {
   id: string;
@@ -35,14 +68,55 @@ export interface SerializedDocument {
   height: number;
   activeLayerId: string;
   layers: SerializedLayer[];
+  aiOperations?: SerializedAiOperation[];
 }
 
 export function serializeDocument(doc: DocumentTab): SerializedDocument {
+  const committedOps = (doc.aiOperations ?? []).filter((op) => !op.conversational?.isPreview);
   return {
     name: doc.name,
     width: doc.width,
     height: doc.height,
     activeLayerId: doc.activeLayerId,
+    aiOperations: committedOps.map((op) => ({
+      id: op.id,
+      kind: op.kind,
+      operationName: op.operationName,
+      prompt: op.prompt,
+      enabled: op.enabled,
+      targetLayerId: op.targetLayerId,
+      region: op.region,
+      maskPreviewUrl: op.maskPreviewUrl,
+      maskAreaPercent: op.maskAreaPercent,
+      segmentationMethod: op.segmentationMethod,
+      confidence: op.confidence,
+      inpaintingModel: op.inpaintingModel,
+      processingMode: op.processingMode,
+      parameters: op.parameters,
+      seed: op.seed,
+      processingTimeMs: op.processingTimeMs,
+      resolutionProcessed: op.resolutionProcessed,
+      isGenerative: op.isGenerative,
+      aiFootprintEstimate: op.aiFootprintEstimate,
+      status: op.status,
+      variants: op.variants.map((v) => ({
+        id: v.id,
+        seed: v.seed,
+        label: v.label,
+        patchDataUrl: v.patchCanvas.toDataURL('image/png'),
+      })),
+      activeVariantIndex: op.activeVariantIndex,
+      createdAt: op.createdAt,
+      conversational: op.conversational
+        ? {
+            ...op.conversational,
+            subOperations: op.conversational.subOperations?.map((s) => ({
+              ...s,
+              maskDataUrl: s.maskPreviewUrl,
+            })),
+          }
+        : undefined,
+    })),
     layers: doc.layers.map((l) => ({
       id: l.id,
       name: l.name,
@@ -82,6 +156,24 @@ function loadImageFromUrl(url: string): Promise<HTMLImageElement> {
     img.onerror = reject;
     img.src = url;
   });
+}
+
+async function dataUrlToMaskBytes(url: string, width: number, height: number): Promise<Uint8Array> {
+  if (!url) return new Uint8Array(width * height);
+  try {
+    const img = await loadImageFromUrl(url);
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    const ctx = c.getContext('2d')!;
+    ctx.drawImage(img, 0, 0, width, height);
+    const d = ctx.getImageData(0, 0, width, height).data;
+    const out = new Uint8Array(width * height);
+    for (let i = 0, p = 0; i < out.length; i++, p += 4) out[i] = d[p];
+    return out;
+  } catch {
+    return new Uint8Array(width * height);
+  }
 }
 
 export async function deserializeDocument(
@@ -141,6 +233,61 @@ export async function deserializeDocument(
     layers.push(layer);
   }
 
+  const aiOperations: AiEditOperation[] = [];
+  for (const sop of serialized.aiOperations ?? []) {
+    const variants: AiEditOperation['variants'] = [];
+    for (const sv of sop.variants) {
+      const pImg = await loadImageFromUrl(sv.patchDataUrl);
+      const pc = document.createElement('canvas');
+      pc.width = pImg.width;
+      pc.height = pImg.height;
+      pc.getContext('2d')!.drawImage(pImg, 0, 0);
+      variants.push({ id: sv.id, seed: sv.seed, label: sv.label, patchCanvas: pc });
+    }
+    const maskBytes = await dataUrlToMaskBytes(sop.maskPreviewUrl, serialized.width, serialized.height);
+    const convSubs = sop.conversational?.subOperations
+      ? await Promise.all(
+          sop.conversational.subOperations.map(async (sub) => ({
+            ...sub,
+            maskData: await dataUrlToMaskBytes(sub.maskDataUrl, serialized.width, serialized.height),
+          }))
+        )
+      : undefined;
+
+    aiOperations.push({
+      id: sop.id,
+      kind: sop.kind,
+      operationName: sop.operationName,
+      prompt: sop.prompt,
+      enabled: sop.enabled,
+      targetLayerId: sop.targetLayerId,
+      region: sop.region,
+      maskData: maskBytes,
+      maskPreviewUrl: sop.maskPreviewUrl,
+      maskAreaPercent: sop.maskAreaPercent,
+      segmentationMethod: sop.segmentationMethod,
+      confidence: sop.confidence,
+      inpaintingModel: sop.inpaintingModel,
+      processingMode: sop.processingMode,
+      parameters: sop.parameters,
+      seed: sop.seed,
+      processingTimeMs: sop.processingTimeMs,
+      resolutionProcessed: sop.resolutionProcessed,
+      isGenerative: sop.isGenerative,
+      aiFootprintEstimate: sop.aiFootprintEstimate,
+      status: sop.status,
+      variants,
+      activeVariantIndex: sop.activeVariantIndex,
+      createdAt: sop.createdAt,
+      conversational: sop.conversational
+        ? {
+            ...sop.conversational,
+            subOperations: convSubs,
+          }
+        : undefined,
+    });
+  }
+
   return {
     id: crypto.randomUUID(),
     projectId,
@@ -150,6 +297,7 @@ export async function deserializeDocument(
     layers,
     activeLayerId: serialized.activeLayerId || layers[0]?.id || '',
     selection: null,
+    aiOperations,
     history: [],
     historyIndex: -1,
     zoom: 1,
@@ -169,19 +317,62 @@ export function exportDocumentAsImage(
   format: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png',
   quality = 0.92
 ): void {
+  const cleanDoc: DocumentTab = {
+    ...doc,
+    aiOperations: (doc.aiOperations ?? []).filter((op) => !op.conversational?.isPreview),
+  };
   const out = document.createElement('canvas');
-  out.width = doc.width;
-  out.height = doc.height;
+  out.width = cleanDoc.width;
+  out.height = cleanDoc.height;
   const ctx = out.getContext('2d')!;
   if (format === 'image/jpeg') {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, out.width, out.height);
   }
-  compositeDocument(doc, ctx);
+  compositeDocument(cleanDoc, ctx);
 
   const ext = format === 'image/png' ? 'png' : format === 'image/jpeg' ? 'jpg' : 'webp';
   const link = document.createElement('a');
-  link.download = `${doc.name.replace(/\.[^.]+$/, '')}.${ext}`;
+  link.download = `${cleanDoc.name.replace(/\.[^.]+$/, '')}.${ext}`;
   link.href = out.toDataURL(format, quality);
   link.click();
+}
+
+export function buildAiDisclosureReport(doc: DocumentTab) {
+  const committedOps = (doc.aiOperations ?? []).filter((op) => !op.conversational?.isPreview);
+  return {
+    documentName: doc.name,
+    dimensions: { width: doc.width, height: doc.height },
+    exportedAt: new Date().toISOString(),
+    originalImagePreserved: true,
+    operations: committedOps.map((op) => ({
+      id: op.id,
+      operationName: op.operationName,
+      enabled: op.enabled,
+      classification: op.conversational ? op.conversational.executionType : op.isGenerative ? 'generative' : 'ai-assisted',
+      pixelGeneration: op.conversational ? op.conversational.pixelGeneration : op.isGenerative ? 'Masked region reconstructed' : 'None',
+      modelUsed: op.conversational ? op.conversational.modelUsed ?? 'None (Parametric)' : op.inpaintingModel,
+      command: op.conversational?.rawCommand,
+      interpretedSummary: op.conversational?.interpretedSummary,
+      region: op.conversational?.regionLabel ?? `${op.region.width}x${op.region.height}`,
+      subOperations: op.conversational?.subOperations?.map((s) => ({
+        label: s.label,
+        region: s.regionLabel,
+        enabled: s.enabled,
+        classification: s.executionType,
+        adjustments: s.adjustments,
+      })),
+    })),
+  };
+}
+
+export function exportAiDisclosureJson(doc: DocumentTab): void {
+  const report = buildAiDisclosureReport(doc);
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.download = `${doc.name.replace(/\.[^.]+$/, '')}-ai-disclosure.json`;
+  link.href = url;
+  link.click();
+  URL.revokeObjectURL(url);
 }

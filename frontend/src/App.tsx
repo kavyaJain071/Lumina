@@ -3,27 +3,39 @@ import { X } from 'lucide-react';
 import { AdjustmentsPanel } from './components/AdjustmentsPanel';
 import { CanvasViewport, CropRect } from './components/CanvasViewport';
 import { ColorPanel } from './components/ColorPanel';
+import { ConversationalPanel, ConversationalStage } from './components/ConversationalPanel';
 import { HistoryPanel } from './components/HistoryPanel';
 import { LayersPanel } from './components/LayersPanel';
 import { LeftToolbar } from './components/LeftToolbar';
 import { NewDocModal, ProjectsModal, ProjectSummaryItem } from './components/Modals';
 import { SmartRemovePanel } from './components/SmartRemovePanel';
 import { TopBar } from './components/TopBar';
-import { cloneCanvas, compositeDocument, generateLayerThumbnail } from './engine/compositor';
+import {
+  cloneCanvas,
+  compositeDocument,
+  generateLayerThumbnail,
+  getLayerStateSignature,
+  getWorkingLayerCanvas,
+} from './engine/compositor';
 import { applyHistoryIndex, createSnapshot, pushHistory } from './engine/history';
 import { createLayerMask, invertMaskCanvas } from './engine/masking';
 import {
   deserializeDocument,
+  exportAiDisclosureJson,
   exportDocumentAsImage,
   serializeDocument,
 } from './engine/projectSerializer';
-import { combineSelections, invertSelection, selectAllMask } from './engine/selection';
+import { combineSelections, featherMaskInPlace, invertSelection, selectAllMask } from './engine/selection';
 import {
   cleanupMask,
+  createMaskPreviewDataUrl,
   morphMask,
   runSmartRemovePipeline,
   validateMaskForInpaint,
 } from './engine/smartRemove';
+import { planConversationalOperations } from './engine/operationPlanner';
+import { combineRegionMasks, resolveRegionToMask } from './engine/regionResolver';
+import { fetchSlmStatus, SlmStatus, tryParseWithSlm } from './engine/slmClient';
 import {
   actualSizeViewport,
   fitToScreenViewport,
@@ -35,11 +47,13 @@ import {
   BasicAdjustments,
   BlendMode,
   BrushSettings,
+  ConversationalSubOperation,
   DEFAULT_ADJUSTMENTS,
   DocumentTab,
   InpaintMode,
   Layer,
   SelectionMode,
+  SmartRemoveStage,
   ToolId,
 } from './engine/types';
 
@@ -182,18 +196,36 @@ export default function App() {
   const [autosaveStatus, setAutosaveStatus] = useState('');
 
   // Smart Remove AI workflow state
+  const [aiSubTab, setAiSubTab] = useState<'conversational' | 'smart-remove'>('conversational');
   const [inpaintMode, setInpaintMode] = useState<InpaintMode>('balanced');
-  const [srDilation, setSrDilation] = useState(2);
-  const [srFeather, setSrFeather] = useState(2);
+  const [srDilation, setSrDilation] = useState(6);
+  const [srFeather, setSrFeather] = useState(4);
   const [srIncludeShadow, setSrIncludeShadow] = useState(false);
   const [srVariantCount, setSrVariantCount] = useState(3);
   const [srConfidence, setSrConfidence] = useState<number | null>(null);
   const [srMethod, setSrMethod] = useState('Manual / Selection Mask');
   const [srProcessing, setSrProcessing] = useState(false);
+  const [srSegmenting, setSrSegmenting] = useState(false);
+  const [srStage, setSrStage] = useState<SmartRemoveStage>('idle');
+  const [srShowMaskOverlay, setSrShowMaskOverlay] = useState(false);
+  const [srOriginalAiMask, setSrOriginalAiMask] = useState<Uint8Array | null>(null);
   const [srProgressPct, setSrProgressPct] = useState(0);
   const [srProgressStage, setSrProgressStage] = useState('');
   const [srError, setSrError] = useState<string | null>(null);
   const srAbortRef = useRef<AbortController | null>(null);
+  const srSegAbortRef = useRef<AbortController | null>(null);
+
+  // Conversational AI Relighting & Adjustments state
+  const [slmStatus, setSlmStatus] = useState<SlmStatus | null>(null);
+  const [convStage, setConvStage] = useState<ConversationalStage>('idle');
+  const [convClarification, setConvClarification] = useState<string | null>(null);
+  const [convError, setConvError] = useState<string | null>(null);
+  const [convPendingOpId, setConvPendingOpId] = useState<string | null>(null);
+  const convAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    fetchSlmStatus().then(setSlmStatus);
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -383,6 +415,13 @@ export default function App() {
       }
 
       const k = e.key.toLowerCase();
+      if (e.key === 'Escape') {
+        setActiveTool('none');
+        if (activeDoc?.selection) {
+          updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect');
+        }
+        return;
+      }
       if (k === 'v') setActiveTool('move');
       else if (k === 'm') setActiveTool(e.shiftKey ? 'marquee-ellipse' : 'marquee-rect');
       else if (k === 'l') setActiveTool(e.shiftKey ? 'polygonal-lasso' : 'lasso');
@@ -390,6 +429,7 @@ export default function App() {
       else if (k === 'r') {
         setActiveTool('smart-remove');
         setRightTab('ai');
+        setAiSubTab('smart-remove');
       } else if (k === 'b') setActiveTool('brush');
       else if (k === 'e') setActiveTool('eraser');
       else if (k === 'k') setActiveTool('mask-brush');
@@ -454,48 +494,38 @@ export default function App() {
           };
           layer.thumbnailUrl = generateLayerThumbnail(layer);
 
-          if (activeDoc) {
-            updateActiveDoc(
-              (d) => ({
-                ...d,
-                layers: [layer, ...d.layers],
-                activeLayerId: layer.id,
-              }),
-              `Import ${file.name}`
-            );
-          } else {
-            const newDoc: DocumentTab = {
+          // Always open images as a new document tab with correct dimensions
+          const newDoc: DocumentTab = {
+            id: crypto.randomUUID(),
+            name: file.name,
+            width: img.width,
+            height: img.height,
+            layers: [layer],
+            activeLayerId: layer.id,
+            selection: null,
+            history: [],
+            historyIndex: -1,
+            zoom: Math.min(1, 700 / Math.max(img.width, img.height)),
+            panX: 0,
+            panY: 0,
+            showGrid: false,
+            showRulers: true,
+            snapToGrid: false,
+            beforeAfter: false,
+            beforeAfterSplit: 50,
+            dirty: false,
+          };
+          newDoc.history = [
+            {
               id: crypto.randomUUID(),
-              name: file.name,
-              width: img.width,
-              height: img.height,
-              layers: [layer],
-              activeLayerId: layer.id,
-              selection: null,
-              history: [],
-              historyIndex: -1,
-              zoom: Math.min(1, 700 / Math.max(img.width, img.height)),
-              panX: 0,
-              panY: 0,
-              showGrid: false,
-              showRulers: true,
-              snapToGrid: false,
-              beforeAfter: false,
-              beforeAfterSplit: 50,
-              dirty: false,
-            };
-            newDoc.history = [
-              {
-                id: crypto.randomUUID(),
-                label: `Open ${file.name}`,
-                timestamp: Date.now(),
-                snapshot: createSnapshot(newDoc),
-              },
-            ];
-            newDoc.historyIndex = 0;
-            setTabs((prev) => [...prev, newDoc]);
-            setActiveTabId(newDoc.id);
-          }
+              label: `Open ${file.name}`,
+              timestamp: Date.now(),
+              snapshot: createSnapshot(newDoc),
+            },
+          ];
+          newDoc.historyIndex = 0;
+          setTabs((prev) => [...prev, newDoc]);
+          setActiveTabId(newDoc.id);
         };
         img.src = reader.result as string;
       };
@@ -635,11 +665,43 @@ export default function App() {
         }
         return { ...l, width, height };
       });
+      const cropMaskBytes = (src: Uint8Array, oldW: number, oldH: number): Uint8Array => {
+        const out = new Uint8Array(width * height);
+        for (let ny = 0; ny < height; ny++) {
+          const oy = y + ny;
+          if (oy < 0 || oy >= oldH) continue;
+          for (let nx = 0; nx < width; nx++) {
+            const ox = x + nx;
+            if (ox < 0 || ox >= oldW) continue;
+            out[ny * width + nx] = src[oy * oldW + ox];
+          }
+        }
+        return out;
+      };
+      const nextAiOps = (d.aiOperations ?? []).map((op) => {
+        const croppedMask = op.maskData.length === d.width * d.height ? cropMaskBytes(op.maskData, d.width, d.height) : op.maskData;
+        return {
+          ...op,
+          region: { ...op.region, x: op.region.x - x, y: op.region.y - y },
+          maskData: croppedMask,
+          maskPreviewUrl: createMaskPreviewDataUrl(croppedMask, width, height),
+          conversational: op.conversational
+            ? {
+                ...op.conversational,
+                subOperations: op.conversational.subOperations?.map((sub) => {
+                  const cm = sub.maskData.length === d.width * d.height ? cropMaskBytes(sub.maskData, d.width, d.height) : sub.maskData;
+                  return { ...sub, maskData: cm, maskPreviewUrl: createMaskPreviewDataUrl(cm, width, height) };
+                }),
+              }
+            : undefined,
+        };
+      });
       return {
         ...d,
         width,
         height,
         layers: nextLayers,
+        aiOperations: nextAiOps,
         selection: null,
       };
     }, 'Crop Canvas');
@@ -732,6 +794,7 @@ export default function App() {
         onOpenProjects={handleOpenProjectsModal}
         onSaveProject={handleSaveProject}
         onExport={(fmt) => activeDoc && exportDocumentAsImage(activeDoc, fmt)}
+        onExportDisclosure={() => activeDoc && exportAiDisclosureJson(activeDoc)}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onZoomIn={() => handleZoomStep(1.2)}
@@ -829,12 +892,15 @@ export default function App() {
       </div>
 
       {/* Main Workspace */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div className="lumina-workspace">
         <LeftToolbar
           activeTool={activeTool}
           onSelectTool={(tool) => {
             setActiveTool(tool);
-            if (tool === 'smart-remove') setRightTab('ai');
+            if (tool === 'smart-remove') {
+              setRightTab('ai');
+              setAiSubTab('smart-remove');
+            }
           }}
           foregroundColor={foregroundColor}
           backgroundColor={backgroundColor}
@@ -869,9 +935,44 @@ export default function App() {
             }
             onPickColor={pickColor}
             onDropFiles={handleOpenImageFiles}
-            onSmartRemoveSegmented={(conf, method) => {
+            showSelectionMaskOverlay={srShowMaskOverlay}
+            smartRemoveStatus={
+              srSegmenting || srProcessing
+                ? {
+                    busy: true,
+                    stageLabel: srSegmenting
+                      ? 'Detecting object with SAM...'
+                      : srProgressStage || 'Removing object with LaMa...',
+                    onCancel: () => {
+                      srSegAbortRef.current?.abort();
+                      srAbortRef.current?.abort();
+                      setSrSegmenting(false);
+                      setSrProcessing(false);
+                      setSrStage('cancelled');
+                    },
+                  }
+                : undefined
+            }
+            onSmartRemoveSegmentStart={() => {
+              srSegAbortRef.current?.abort();
+              const ctrl = new AbortController();
+              srSegAbortRef.current = ctrl;
+              setSrSegmenting(true);
+              setSrStage('detecting_object');
+              setSrError(null);
+              return ctrl.signal;
+            }}
+            onSmartRemoveSegmentError={(errMsg) => {
+              setSrSegmenting(false);
+              setSrStage('failed');
+              setSrError(errMsg);
+            }}
+            onSmartRemoveSegmented={(conf, method, rawMask) => {
+              setSrSegmenting(false);
+              setSrStage('selection_ready');
               setSrConfidence(conf);
               setSrMethod(method);
+              setSrOriginalAiMask(rawMask ? new Uint8Array(rawMask) : null);
               setSrError(null);
             }}
           />
@@ -883,13 +984,12 @@ export default function App() {
 
         {/* Right Sidebar */}
         <aside
+          className="lumina-sidebar"
           style={{
-            width: 285,
             backgroundColor: '#202024',
             borderLeft: '1px solid #303036',
             display: 'flex',
             flexDirection: 'column',
-            flexShrink: 0,
           }}
         >
           <div
@@ -1252,8 +1352,584 @@ export default function App() {
             )}
 
             {activeDoc && rightTab === 'ai' && (
-              <SmartRemovePanel
+              <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                <div style={{ display: 'flex', borderBottom: '1px solid #303036', backgroundColor: '#18181b', flexShrink: 0 }}>
+                  <button
+                    onClick={() => setAiSubTab('conversational')}
+                    style={{
+                      flex: 1,
+                      padding: '6px 4px',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      border: 'none',
+                      cursor: 'pointer',
+                      backgroundColor: aiSubTab === 'conversational' ? '#27272a' : 'transparent',
+                      color: aiSubTab === 'conversational' ? '#93c5fd' : '#71717a',
+                      borderBottom: aiSubTab === 'conversational' ? '2px solid #3b82f6' : '2px solid transparent',
+                    }}
+                  >
+                    Conversational
+                  </button>
+                  <button
+                    onClick={() => setAiSubTab('smart-remove')}
+                    style={{
+                      flex: 1,
+                      padding: '6px 4px',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      border: 'none',
+                      cursor: 'pointer',
+                      backgroundColor: aiSubTab === 'smart-remove' ? '#27272a' : 'transparent',
+                      color: aiSubTab === 'smart-remove' ? '#93c5fd' : '#71717a',
+                      borderBottom: aiSubTab === 'smart-remove' ? '2px solid #3b82f6' : '2px solid transparent',
+                    }}
+                  >
+                    Smart Remove
+                  </button>
+                </div>
+
+                <div style={{ flex: 1, overflow: 'hidden' }}>
+                  {aiSubTab === 'conversational' ? (
+                    <ConversationalPanel
+                      doc={activeDoc}
+                      slmStatus={slmStatus}
+                      stage={convStage}
+                      clarificationMsg={convClarification}
+                      errorMsg={convError}
+                      pendingOpId={convPendingOpId}
+                      onSubmitCommand={async (cmd) => {
+                        if (!activeLayer?.canvas) {
+                          setConvError('Select a raster image layer first.');
+                          return;
+                        }
+                        const targetDocId = activeDoc.id;
+                        const targetLayerId = activeLayer.id;
+                        setConvError(null);
+                        setConvClarification(null);
+                        setConvStage('Understanding command');
+
+                        // Remove any unaccepted pending preview before starting a new command
+                        if (convPendingOpId) {
+                          updateActiveDoc((d) => ({
+                            ...d,
+                            aiOperations: (d.aiOperations ?? []).filter((o) => o.id !== convPendingOpId),
+                          }));
+                          setConvPendingOpId(null);
+                        }
+
+                        const prevConvOps = (activeDoc.aiOperations ?? []).filter(
+                          (o) => o.conversational && !o.conversational.isPreview
+                        );
+                        let parserSource: 'slm' | 'rule-based-fallback' = 'rule-based-fallback';
+                        let slmModelId: string | undefined;
+                        let plan = planConversationalOperations(cmd, {
+                          hasActiveSelection: Boolean(activeDoc.selection?.active),
+                          previousConversationalOps: prevConvOps,
+                        });
+
+                        // If SLM is enabled and command isn't a quick undo/redo/refinement, try SLM first
+                        if (
+                          slmStatus?.enabled &&
+                          plan.action !== 'undo' &&
+                          plan.action !== 'redo' &&
+                          plan.action !== 'refine_plan'
+                        ) {
+                          const slmRes = await tryParseWithSlm(cmd);
+                          if (slmRes) {
+                            plan = slmRes.plan;
+                            parserSource = 'slm';
+                            slmModelId = slmRes.modelId;
+                          }
+                        }
+
+                        if (plan.action === 'undo') {
+                          handleUndo();
+                          setConvStage('idle');
+                          return;
+                        }
+                        if (plan.action === 'redo') {
+                          handleRedo();
+                          setConvStage('idle');
+                          return;
+                        }
+                        if (plan.action === 'clarify') {
+                          setConvClarification(plan.clarificationQuestion ?? 'Please clarify your editing instruction.');
+                          setConvStage('idle');
+                          return;
+                        }
+
+                        const workingCanvas = getWorkingLayerCanvas(activeDoc, activeLayer);
+                        const stateSig = getLayerStateSignature(activeDoc, targetLayerId);
+
+                        // Targeted refinement of an existing single or grouped Edit Card
+                        if (plan.action === 'refine_plan' && plan.refinement) {
+                          const ref = plan.refinement;
+                          const targetOp = prevConvOps.find((o) => o.id === ref.targetOpId);
+                          if (!targetOp?.conversational) {
+                            setConvClarification('No previous conversational edit found to refine.');
+                            setConvStage('idle');
+                            return;
+                          }
+
+                          let exclMask: Uint8Array | null = null;
+                          if (ref.kind === 'exclude_region' && ref.excludeRegion) {
+                            setConvStage('Resolving target region');
+                            const res = await resolveRegionToMask(
+                              ref.excludeRegion,
+                              workingCanvas,
+                              stateSig,
+                              activeDoc.selection
+                            );
+                            exclMask = res.mask;
+                          }
+
+                          updateActiveDoc((d) => ({
+                            ...d,
+                            aiOperations: (d.aiOperations ?? []).map((o) => {
+                              if (o.id !== targetOp.id || !o.conversational) return o;
+                              const conv = o.conversational;
+
+                              if (ref.kind === 'scale_all' && ref.multiplier) {
+                                return {
+                                  ...o,
+                                  conversational: {
+                                    ...conv,
+                                    intensityScale: Math.max(0.1, Math.min(2.0, Number((conv.intensityScale * ref.multiplier).toFixed(2)))),
+                                    interpretedSummary: `${conv.interpretedSummary} (${ref.summary})`,
+                                  },
+                                };
+                              }
+
+                              const applyParamEdit = (
+                                adj: Partial<BasicAdjustments>,
+                                effects?: typeof conv.effects,
+                                lighting?: typeof conv.lighting
+                              ) => {
+                                const nextAdj = { ...adj };
+                                const nextEffects = effects ? { ...effects } : undefined;
+                                let nextLighting = lighting ? { ...lighting } : undefined;
+                                if (ref.kind === 'remove_param' && ref.paramKey) {
+                                  if (ref.paramKey === 'vignette' && nextEffects) delete nextEffects.vignette;
+                                  else if (ref.paramKey === 'blur' && nextEffects) delete nextEffects.blur;
+                                  else if (ref.paramKey === 'sharpen' && nextEffects) delete nextEffects.sharpen;
+                                  else if (ref.paramKey === 'lighting') nextLighting = undefined;
+                                  else delete nextAdj[ref.paramKey as keyof BasicAdjustments];
+                                } else if (ref.kind === 'scale_param' && ref.paramKey && ref.multiplier) {
+                                  const k = ref.paramKey as keyof BasicAdjustments;
+                                  if (typeof nextAdj[k] === 'number') {
+                                    nextAdj[k] = Number(((nextAdj[k] as number) * ref.multiplier).toFixed(2));
+                                  }
+                                } else if (ref.kind === 'update_sub_region_param' && ref.paramKey && ref.delta) {
+                                  const k = ref.paramKey as keyof BasicAdjustments;
+                                  nextAdj[k] = Number((((nextAdj[k] as number) ?? 0) + ref.delta).toFixed(2));
+                                }
+                                return { nextAdj, nextEffects, nextLighting };
+                              };
+
+                              const nextSubs = conv.subOperations?.map((sub) => {
+                                if (ref.kind === 'exclude_region' && exclMask) {
+                                  const isTargetExcl = sub.regionLabel.toLowerCase() === (ref.excludeRegion?.type === 'semantic' ? ref.excludeRegion.target : '');
+                                  if (isTargetExcl) return { ...sub, enabled: false };
+                                  const updatedMask = combineRegionMasks('exclude', sub.maskData, exclMask);
+                                  return {
+                                    ...sub,
+                                    maskData: updatedMask,
+                                    maskPreviewUrl: createMaskPreviewDataUrl(updatedMask, activeDoc.width, activeDoc.height),
+                                  };
+                                }
+                                if (
+                                  ref.kind === 'update_sub_region_param' &&
+                                  ref.targetRegionLabel &&
+                                  !sub.regionLabel.toLowerCase().includes(ref.targetRegionLabel)
+                                ) {
+                                  return sub;
+                                }
+                                const { nextAdj, nextEffects, nextLighting } = applyParamEdit(
+                                  sub.adjustments,
+                                  sub.effects,
+                                  sub.lighting
+                                );
+                                return { ...sub, adjustments: nextAdj, effects: nextEffects, lighting: nextLighting };
+                              });
+
+                              const { nextAdj, nextEffects, nextLighting } = applyParamEdit(
+                                conv.adjustments,
+                                conv.effects,
+                                conv.lighting
+                              );
+                              const nextOpMask =
+                                ref.kind === 'exclude_region' && exclMask
+                                  ? combineRegionMasks('exclude', o.maskData, exclMask)
+                                  : o.maskData;
+
+                              return {
+                                ...o,
+                                maskData: nextOpMask,
+                                maskPreviewUrl: createMaskPreviewDataUrl(nextOpMask, activeDoc.width, activeDoc.height),
+                                conversational: {
+                                  ...conv,
+                                  adjustments: nextAdj,
+                                  effects: nextEffects,
+                                  lighting: nextLighting,
+                                  subOperations: nextSubs,
+                                  interpretedSummary: `${conv.interpretedSummary} (${ref.summary})`,
+                                },
+                              };
+                            }),
+                          }), 'Refine Conversational Plan');
+                          setConvStage('Applied');
+                          return;
+                        }
+
+                        // Preview-first workflow for single or multi-operation plan (including Smart Remove)
+                        const ctrl = new AbortController();
+                        convAbortRef.current = ctrl;
+                        try {
+                          setConvStage('Resolving target region');
+                          const removalItems = plan.operations.filter((op) => op.isRemoval);
+                          const adjustItems = plan.operations.filter((op) => !op.isRemoval);
+
+                          let currentWorkingCanvas = workingCanvas;
+                          let currentStateSig = stateSig;
+                          let committedRemovalOp: AiEditOperation | null = null;
+
+                          if (removalItems.length > 0) {
+                            const rem = removalItems[0];
+                            const resolvedRem = await resolveRegionToMask(
+                              rem.region,
+                              currentWorkingCanvas,
+                              currentStateSig,
+                              activeDoc.selection,
+                              ctrl.signal
+                            );
+                            if (ctrl.signal.aborted) return;
+
+                            const remSel = combineSelections(
+                              null,
+                              resolvedRem.mask,
+                              activeDoc.width,
+                              activeDoc.height,
+                              'replace'
+                            );
+                            if (!remSel) {
+                              setConvError('Could not isolate target region to remove.');
+                              setConvStage('Failed');
+                              return;
+                            }
+
+                            // Pure conversational removal: hand off to Smart Remove human-in-the-loop boundary refinement!
+                            if (adjustItems.length === 0) {
+                              setSrOriginalAiMask(new Uint8Array(resolvedRem.mask));
+                              setSrMethod(resolvedRem.method);
+                              setSrStage('selection_ready');
+                              setAiSubTab('smart-remove');
+                              setActiveTool('smart-remove');
+                              updateActiveDoc(
+                                (d) => ({ ...d, selection: remSel }),
+                                'Conversational Object Selection'
+                              );
+                              setConvStage('idle');
+                              return;
+                            }
+
+                            // Combined workflow: execute Smart Remove first, then preview adjustments on updated state
+                            setConvStage('Preparing adjustment');
+                            committedRemovalOp = await runSmartRemovePipeline({
+                              layerCanvas: currentWorkingCanvas,
+                              layerId: targetLayerId,
+                              selection: remSel,
+                              mode: inpaintMode,
+                              dilation: srDilation,
+                              feather: srFeather,
+                              includeShadow: srIncludeShadow,
+                              variantCount: srVariantCount,
+                              segmentationMethod: resolvedRem.method,
+                              signal: ctrl.signal,
+                            });
+                            if (ctrl.signal.aborted) return;
+
+                            const updatedDoc: DocumentTab = {
+                              ...activeDoc,
+                              aiOperations: [...(activeDoc.aiOperations ?? []), committedRemovalOp],
+                            };
+                            currentWorkingCanvas = getWorkingLayerCanvas(updatedDoc, activeLayer);
+                            currentStateSig = getLayerStateSignature(updatedDoc, targetLayerId);
+                          }
+
+                          const subOps: ConversationalSubOperation[] = [];
+                          let anyAiMask = false;
+                          let firstModelUsed: string | undefined;
+
+                          for (const item of adjustItems) {
+                            const resolved = await resolveRegionToMask(
+                              item.region,
+                              currentWorkingCanvas,
+                              currentStateSig,
+                              activeDoc.selection,
+                              ctrl.signal
+                            );
+                            if (ctrl.signal.aborted) return;
+
+                            const validation = validateMaskForInpaint(resolved.mask, activeDoc.width, activeDoc.height);
+                            if (!validation.valid) continue;
+
+                            if (resolved.usedAiModel) anyAiMask = true;
+                            if (resolved.modelUsed && !firstModelUsed) firstModelUsed = resolved.modelUsed;
+
+                            subOps.push({
+                              id: crypto.randomUUID(),
+                              operationType: item.operationType,
+                              label: item.label,
+                              regionLabel: item.regionLabel,
+                              regionSpec: item.region,
+                              maskData: resolved.mask,
+                              maskPreviewUrl: createMaskPreviewDataUrl(resolved.mask, activeDoc.width, activeDoc.height),
+                              maskAreaPercent: validation.areaPercent,
+                              segmentationMethod: resolved.method,
+                              executionType: resolved.usedAiModel ? 'ai-assisted' : 'parametric',
+                              adjustments: item.parameters,
+                              lighting: item.lighting,
+                              effects: item.effects,
+                              enabled: true,
+                              intensityScale: 1.0,
+                              modelUsed: resolved.modelUsed,
+                            });
+                          }
+
+                          if (ctrl.signal.aborted || activeTabId !== targetDocId) return;
+
+                          if (subOps.length === 0) {
+                            setConvError('Resolved region masks were empty.');
+                            setConvStage('Failed');
+                            return;
+                          }
+
+                          setConvStage('Rendering preview');
+                          const opId = crypto.randomUUID();
+                          const primarySub = subOps[0];
+                          const executionType = anyAiMask ? 'ai-assisted' : 'parametric';
+                          const newOp: AiEditOperation = {
+                            id: opId,
+                            kind: 'relight',
+                            operationName:
+                              subOps.length > 1
+                                ? `AI Plan (${subOps.length} edits)`
+                                : plan.operations[0].presetName
+                                  ? `Preset: ${plan.operations[0].presetName}`
+                                  : `AI ${plan.operations[0].operationType.replace('_', ' ')}`,
+                            prompt: cmd,
+                            enabled: true,
+                            targetLayerId,
+                            region: { x: 0, y: 0, width: activeDoc.width, height: activeDoc.height },
+                            maskData: primarySub.maskData,
+                            maskPreviewUrl: primarySub.maskPreviewUrl,
+                            maskAreaPercent: primarySub.maskAreaPercent,
+                            segmentationMethod: primarySub.segmentationMethod,
+                            inpaintingModel: firstModelUsed || 'Parametric Engine',
+                            processingMode: 'balanced',
+                            parameters: { dilation: 0, feather: 0, includeShadow: false },
+                            seed: 0,
+                            processingTimeMs: 1,
+                            resolutionProcessed: `${activeDoc.width}×${activeDoc.height}px`,
+                            isGenerative: false,
+                            aiFootprintEstimate: anyAiMask
+                              ? 'SAM Mask + Parametric (0 generative pixels)'
+                              : 'Parametric CPU (0 generative pixels)',
+                            status: 'completed',
+                            variants: [],
+                            activeVariantIndex: 0,
+                            createdAt: Date.now(),
+                            conversational: {
+                              rawCommand: cmd,
+                              interpretedSummary: plan.summary,
+                              operationType: subOps.length > 1 ? 'grouped_plan' : primarySub.operationType,
+                              regionLabel:
+                                subOps.length > 1
+                                  ? Array.from(new Set(subOps.map((s) => s.regionLabel))).join(', ')
+                                  : primarySub.regionLabel,
+                              regionSpec: primarySub.regionSpec,
+                              executionType,
+                              adjustments: primarySub.adjustments,
+                              lighting: primarySub.lighting,
+                              effects: primarySub.effects,
+                              presetName: plan.operations[0].presetName,
+                              intensityScale: 1.0,
+                              pixelGeneration: 'None',
+                              modelUsed: firstModelUsed,
+                              parserSource,
+                              slmModelId,
+                              isPreview: true,
+                              subOperations: subOps,
+                            },
+                          };
+
+                          const isLocalized = subOps.length === 1 && primarySub.regionSpec.type !== 'global';
+                          const previewSel = isLocalized
+                            ? combineSelections(null, primarySub.maskData, activeDoc.width, activeDoc.height, 'replace')
+                            : activeDoc.selection;
+
+                          updateActiveDoc((d) => ({
+                            ...d,
+                            aiOperations: [
+                              ...(d.aiOperations ?? []),
+                              ...(committedRemovalOp ? [committedRemovalOp] : []),
+                              newOp,
+                            ],
+                            selection: previewSel,
+                          }));
+                          setConvPendingOpId(opId);
+                          setConvStage('Ready to apply');
+                        } catch (err) {
+                          if (err instanceof DOMException && err.name === 'AbortError') {
+                            setConvStage('idle');
+                          } else {
+                            setConvError(err instanceof Error ? err.message : 'Failed to process command');
+                            setConvStage('Failed');
+                          }
+                        } finally {
+                          convAbortRef.current = null;
+                        }
+                      }}
+                      onCancelPending={() => {
+                        convAbortRef.current?.abort();
+                        setConvStage('idle');
+                      }}
+                      onAcceptPending={() => {
+                        if (!convPendingOpId) return;
+                        const acceptedId = convPendingOpId;
+                        const acceptedOp = activeDoc.aiOperations?.find((o) => o.id === acceptedId);
+                        setConvPendingOpId(null);
+                        setConvStage('Applied');
+                        updateActiveDoc(
+                          (d) => ({
+                            ...d,
+                            selection: null,
+                            aiOperations: (d.aiOperations ?? []).map((o) =>
+                              o.id === acceptedId && o.conversational
+                                ? { ...o, conversational: { ...o.conversational, isPreview: false } }
+                                : o
+                            ),
+                          }),
+                          acceptedOp?.operationName || 'Conversational AI Edit'
+                        );
+                      }}
+                      onRejectPending={() => {
+                        if (!convPendingOpId) return;
+                        const idToRemove = convPendingOpId;
+                        setConvPendingOpId(null);
+                        setConvStage('idle');
+                        updateActiveDoc((d) => ({
+                          ...d,
+                          aiOperations: (d.aiOperations ?? []).filter((o) => o.id !== idToRemove),
+                          selection: null,
+                        }));
+                      }}
+                      onUpdatePendingIntensity={(scale) => {
+                        if (!convPendingOpId) return;
+                        updateActiveDoc((d) => ({
+                          ...d,
+                          aiOperations: (d.aiOperations ?? []).map((o) =>
+                            o.id === convPendingOpId && o.conversational
+                              ? { ...o, conversational: { ...o.conversational, intensityScale: scale } }
+                              : o
+                          ),
+                        }));
+                      }}
+                      onMorphPendingMask={(delta) => {
+                        if (!convPendingOpId) return;
+                        const op = activeDoc.aiOperations?.find((o) => o.id === convPendingOpId);
+                        if (!op) return;
+                        const morphed = morphMask(op.maskData, activeDoc.width, activeDoc.height, delta);
+                        const nextSel = combineSelections(null, morphed, activeDoc.width, activeDoc.height, 'replace');
+                        updateActiveDoc((d) => ({
+                          ...d,
+                          selection: nextSel,
+                          aiOperations: (d.aiOperations ?? []).map((o) =>
+                            o.id === convPendingOpId
+                              ? {
+                                  ...o,
+                                  maskData: morphed,
+                                  maskPreviewUrl: createMaskPreviewDataUrl(morphed, activeDoc.width, activeDoc.height),
+                                }
+                              : o
+                          ),
+                        }));
+                      }}
+                      onToggleOperation={(opId) =>
+                        updateActiveDoc(
+                          (d) => ({
+                            ...d,
+                            aiOperations: (d.aiOperations ?? []).map((op) =>
+                              op.id === opId ? { ...op, enabled: !op.enabled } : op
+                            ),
+                          }),
+                          'Toggle Conversational Edit'
+                        )
+                      }
+                      onToggleSubOperation={(opId, subId) =>
+                        updateActiveDoc(
+                          (d) => ({
+                            ...d,
+                            aiOperations: (d.aiOperations ?? []).map((op) =>
+                              op.id === opId && op.conversational?.subOperations
+                                ? {
+                                    ...op,
+                                    conversational: {
+                                      ...op.conversational,
+                                      subOperations: op.conversational.subOperations.map((s) =>
+                                        s.id === subId ? { ...s, enabled: !s.enabled } : s
+                                      ),
+                                    },
+                                  }
+                                : op
+                            ),
+                          }),
+                          'Toggle Coordinated Sub-Operation'
+                        )
+                      }
+                      onUpdateOpIntensity={(opId, scale) =>
+                        updateActiveDoc((d) => ({
+                          ...d,
+                          aiOperations: (d.aiOperations ?? []).map((o) =>
+                            o.id === opId && o.conversational
+                              ? { ...o, conversational: { ...o.conversational, intensityScale: scale } }
+                              : o
+                          ),
+                        }))
+                      }
+                      onLoadMaskFromOp={(opId, subId) => {
+                        const op = activeDoc.aiOperations?.find((o) => o.id === opId);
+                        if (!op) return;
+                        const sub = subId
+                          ? op.conversational?.subOperations?.find((s) => s.id === subId)
+                          : undefined;
+                        const targetMask = sub ? sub.maskData : op.maskData;
+                        const sel = combineSelections(null, targetMask, activeDoc.width, activeDoc.height, 'replace');
+                        if (sel) {
+                          updateActiveDoc((d) => ({ ...d, selection: sel }), 'Load Region Mask');
+                        }
+                      }}
+                      onDeleteOperation={(opId) =>
+                        updateActiveDoc(
+                          (d) => ({
+                            ...d,
+                            aiOperations: (d.aiOperations ?? []).filter((op) => op.id !== opId),
+                          }),
+                          'Delete Conversational Edit'
+                        )
+                      }
+                      onToggleBeforeAfter={() =>
+                        updateActiveDoc((d) => ({ ...d, beforeAfter: !d.beforeAfter }))
+                      }
+                    />
+                  ) : (
+                    <SmartRemovePanel
                 doc={activeDoc}
+                activeTool={activeTool}
+                brush={brush}
+                showMaskOverlay={srShowMaskOverlay}
+                hasOriginalAiMask={Boolean(srOriginalAiMask)}
+                smartRemoveStage={srStage}
                 inpaintMode={inpaintMode}
                 dilation={srDilation}
                 feather={srFeather}
@@ -1270,6 +1946,22 @@ export default function App() {
                 progressPct={srProgressPct}
                 progressStage={srProgressStage}
                 errorMsg={srError}
+                onSelectTool={setActiveTool}
+                onChangeBrush={(patch) => setBrush((b) => ({ ...b, ...patch }))}
+                onToggleMaskOverlay={() => setSrShowMaskOverlay((v) => !v)}
+                onFeatherSelection={(radius) => {
+                  if (!activeDoc.selection?.active) return;
+                  const copy = new Uint8Array(activeDoc.selection.mask);
+                  featherMaskInPlace(copy, activeDoc.width, activeDoc.height, radius);
+                  const nextSel = combineSelections(null, copy, activeDoc.width, activeDoc.height, 'replace', radius);
+                  updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Feather Selection');
+                }}
+                onResetToAiMask={() => {
+                  if (!srOriginalAiMask) return;
+                  const nextSel = combineSelections(null, srOriginalAiMask, activeDoc.width, activeDoc.height, 'replace');
+                  updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Reset Selection to AI Mask');
+                }}
+                onRetryLastAction={() => setSrError(null)}
                 onChangeMode={setInpaintMode}
                 onChangeDilation={setSrDilation}
                 onChangeFeather={setSrFeather}
@@ -1315,17 +2007,26 @@ export default function App() {
                     'Invert Selection'
                   );
                 }}
+                onClearSelection={() => {
+                  if (!activeDoc.selection?.active) return;
+                  setSrConfidence(null);
+                  setSrOriginalAiMask(null);
+                  setSrStage('idle');
+                  updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect');
+                }}
                 onRunRemove={async () => {
                   if (!activeDoc.selection?.active || !activeLayer?.canvas) return;
                   setSrError(null);
                   setSrProcessing(true);
-                  setSrProgressPct(5);
-                  setSrProgressStage('Starting...');
+                  setSrStage('removing_object');
+                  setSrProgressPct(0);
+                  setSrProgressStage('Reconstructing background (LaMa)...');
                   const ctrl = new AbortController();
                   srAbortRef.current = ctrl;
                   try {
+                    const workingCanvas = getWorkingLayerCanvas(activeDoc, activeLayer);
                     const op = await runSmartRemovePipeline({
-                      layerCanvas: activeLayer.canvas,
+                      layerCanvas: workingCanvas,
                       layerId: activeLayer.id,
                       selection: activeDoc.selection,
                       mode: inpaintMode,
@@ -1341,6 +2042,9 @@ export default function App() {
                         setSrProgressStage(stage);
                       },
                     });
+                    setSrConfidence(null);
+                    setSrOriginalAiMask(null);
+                    setSrStage('completed');
                     updateActiveDoc(
                       (d) => ({
                         ...d,
@@ -1350,7 +2054,10 @@ export default function App() {
                       'Smart Remove'
                     );
                   } catch (err) {
-                    if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                    if (err instanceof DOMException && err.name === 'AbortError') {
+                      setSrStage('cancelled');
+                    } else {
+                      setSrStage('failed');
                       setSrError(err instanceof Error ? err.message : 'Smart Remove failed');
                     }
                   } finally {
@@ -1463,6 +2170,9 @@ export default function App() {
                   updateActiveDoc((d) => ({ ...d, beforeAfter: !d.beforeAfter }))
                 }
               />
+                  )}
+                </div>
+              </div>
             )}
 
             {activeDoc && rightTab === 'history' && (

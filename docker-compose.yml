@@ -3,6 +3,10 @@ services:
     build: ./ai-service
     ports:
       - "8000:8000"
+    environment:
+      - SLM_ENABLED=true
+      - SLM_PROVIDER=transformers
+      - SLM_MODEL_ID=Qwen/Qwen2.5-0.5B-Instruct
     volumes:
       - ai_models_cache:/root/.cache
 

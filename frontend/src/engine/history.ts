@@ -13,6 +13,23 @@ export function cloneAiOperation(op: AiEditOperation): AiEditOperation {
       ...v,
       patchCanvas: cloneCanvas(v.patchCanvas),
     })),
+    conversational: op.conversational
+      ? {
+          ...op.conversational,
+          adjustments: { ...op.conversational.adjustments },
+          lighting: op.conversational.lighting ? { ...op.conversational.lighting } : undefined,
+          effects: op.conversational.effects ? { ...op.conversational.effects } : undefined,
+          subOperations: op.conversational.subOperations
+            ? op.conversational.subOperations.map((sub) => ({
+                ...sub,
+                maskData: new Uint8Array(sub.maskData),
+                adjustments: { ...sub.adjustments },
+                lighting: sub.lighting ? { ...sub.lighting } : undefined,
+                effects: sub.effects ? { ...sub.effects } : undefined,
+              }))
+            : undefined,
+        }
+      : undefined,
   };
 }
 
@@ -43,7 +60,9 @@ export function createSnapshot(doc: DocumentTab): HistorySnapshot {
           bounds: { ...doc.selection.bounds },
         }
       : null,
-    aiOperations: doc.aiOperations ? doc.aiOperations.map(cloneAiOperation) : [],
+    aiOperations: doc.aiOperations
+      ? doc.aiOperations.filter((op) => !op.conversational?.isPreview).map(cloneAiOperation)
+      : [],
   };
 }
 
