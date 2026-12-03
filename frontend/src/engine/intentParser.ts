@@ -146,6 +146,18 @@ export const CONVERSATIONAL_PRESETS: Record<string, PresetDefinition> = {
       saturation: 8,
     },
   },
+  neon_night: {
+    id: 'neon_night',
+    label: 'Neon Night',
+    adjustments: {
+      exposure: -0.35,
+      temperature: -18,
+      tint: 28,
+      contrast: 24,
+      shadows: -12,
+      saturation: 24,
+    },
+  },
   cinematic: {
     id: 'cinematic',
     label: 'Cinematic',
@@ -509,6 +521,7 @@ export function parseConversationalCommand(
     [/\b(overcast|cloudy)\b/, 'overcast'],
     [/\b(soft daylight|daylight)\b/, 'soft_daylight'],
     [/\b(blue hour|twilight)\b/, 'blue_hour'],
+    [/\bneon night\b/, 'neon_night'],
     [/\b(cinematic|film look|filmic)\b/, 'cinematic'],
     [/\b(studio light|studio lighting)\b/, 'studio_lighting'],
     [/\b(warm indoor|indoor warm)\b/, 'warm_indoor'],

@@ -96,6 +96,15 @@ describe('Phase 5: Compound Operation Planning & Flexible NL', () => {
 describe('Phase 5: Targeted Plan Refinements', () => {
   const prevOp = makeDummyOp();
 
+  it('plans a new scoped Morning Light edit when a previous edit exists', () => {
+    const plan = planConversationalOperations('Make this look like morning light while keeping the sky unchanged.', {
+      previousConversationalOps: [prevOp],
+    });
+    expect(plan.action).toBe('plan');
+    expect(plan.operations[0].presetName).toBe('Morning Light');
+    expect(plan.operations[0].regionLabel).toBe('Entire Image (excluding Sky)');
+  });
+
   it('targets specific parameter removal ("Undo the warmth but keep the contrast")', () => {
     const res = planConversationalOperations('Undo the warmth but keep the contrast.', {
       previousConversationalOps: [prevOp],
