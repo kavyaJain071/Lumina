@@ -21,6 +21,7 @@ interface SmartRemovePanelProps {
   showMaskOverlay?: boolean;
   hasOriginalAiMask?: boolean;
   smartRemoveStage?: SmartRemoveStage;
+  isRefiningEdit?: boolean;
   inpaintMode: InpaintMode;
   dilation: number;
   feather: number;
@@ -266,7 +267,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
               </button>
             )}
             {props.onClearSelection && (
-              <button style={miniBtn} onClick={props.onClearSelection} disabled={!doc.selection}>
+              <button style={miniBtn} onClick={props.onClearSelection} disabled={!doc.selection && !props.isRefiningEdit}>
                 Clear
               </button>
             )}
@@ -344,7 +345,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
               opacity: doc.selection?.active ? 1 : 0.45,
             }}
           >
-            <Wand2 size={13} /> Remove Selected Object
+            <Wand2 size={13} /> {props.isRefiningEdit ? 'Update Smart Remove' : 'Remove Selected Object'}
           </button>
         )}
       </div>
@@ -378,6 +379,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
               <button
                 style={iconBtn}
                 onClick={() => props.onToggleOperation(op.id)}
+                disabled={isProcessing}
                 title={op.enabled ? 'Disable Edit' : 'Enable Edit'}
               >
                 {op.enabled ? <Eye size={12} color="#60a5fa" /> : <EyeOff size={12} />}
@@ -392,6 +394,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
               <button
                 style={iconBtn}
                 onClick={() => props.onRegenerateOperation(op.id)}
+                disabled={isProcessing}
                 title="Regenerate"
               >
                 <RefreshCw size={12} />
@@ -399,6 +402,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
               <button
                 style={iconBtn}
                 onClick={() => props.onDeleteOperation(op.id)}
+                disabled={isProcessing}
                 title="Delete Edit"
               >
                 <Trash2 size={12} color="#f87171" />
@@ -489,6 +493,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               style={{ ...miniBtn, flex: 1 }}
+              disabled={isProcessing}
               onClick={() => {
                 props.onRefineMaskFromOp(op.id);
                 controlsRef.current?.scrollIntoView({ block: 'start', inline: 'nearest' });
