@@ -4,6 +4,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from fastapi.testclient import TestClient
 from app.main import app
+from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
 
 client = TestClient(app)
@@ -100,8 +101,20 @@ def test_real_lama_inpainting_and_unmasked_preservation():
     assert patch.width == data["region"]["width"]
     assert patch.height == data["region"]["height"]
 
-    # Outside mask (corner 0,0 of padded region): alpha must be 0 so original pixels are preserved 100%
-    assert arr[0, 0, 3] == 0
+    y, x = data["region"]["y"], data["region"]["x"]
+    expected_mask, _ = prepare_mask(mask, dilation=2, feather=2)
+    full_patch = Image.new("RGBA", img.size)
+    full_patch.paste(patch, (x, y))
+    np.testing.assert_array_equal(np.asarray(full_patch)[:, :, 3], expected_mask)
+
+    original = img.convert("RGBA")
+    composited = Image.alpha_composite(original, full_patch)
+    png = io.BytesIO()
+    composited.save(png, format="PNG")
+    exported = np.asarray(Image.open(png))
+    outside_mask = expected_mask == 0
+    assert outside_mask.any()
+    np.testing.assert_array_equal(exported[outside_mask], np.asarray(original)[outside_mask])
 
     # Inside mask center: alpha > 200 and reconstructed toward blue background (B > R)
     cy = patch.height // 2
