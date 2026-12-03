@@ -40,6 +40,28 @@ describe('Scoped Relight', () => {
     expect(plan.operations[0].parameters.exposure).toBeGreaterThan(0);
   });
 
+  it.each([
+    ['left third', 'left_third'],
+    ['center third', 'center_third'],
+    ['right third', 'right_third'],
+    ['top third', 'top_third'],
+    ['middle third', 'middle_third'],
+    ['bottom third', 'bottom_third'],
+  ])('resolves the %s before the broader spatial keyword', (phrase, target) => {
+    const plan = planConversationalOperations(`Brighten the ${phrase} of the image`);
+    expect(plan.operations[0].region).toEqual({ type: 'spatial', target });
+  });
+
+  it('separates light direction from the effect scope', () => {
+    const global = planConversationalOperations('Light from the top left').operations[0];
+    expect(global.region).toEqual({ type: 'global', target: 'entire_image' });
+    expect(global.lighting?.direction).toBe('top_left');
+
+    const local = planConversationalOperations('Add soft light from the right on the left half').operations[0];
+    expect(local.region).toEqual({ type: 'spatial', target: 'left_half' });
+    expect(local.lighting?.direction).toBe('right');
+  });
+
   it('renders each of the six PRD presets distinctly', () => {
     const presets = ['Morning Light', 'Golden Hour', 'Overcast', 'Blue Hour', 'Studio Lighting', 'Neon Night'];
     const rendered = presets.map((preset) => {

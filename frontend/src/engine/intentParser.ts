@@ -260,6 +260,12 @@ export function formatRegionLabel(region: RegionSpec): string {
 }
 
 function parseSpatialTarget(text: string): SpatialTarget | null {
+  if (/\bleft third\b/.test(text)) return 'left_third';
+  if (/\bcenter third\b/.test(text)) return 'center_third';
+  if (/\bright third\b/.test(text)) return 'right_third';
+  if (/\btop third\b/.test(text)) return 'top_third';
+  if (/\bmiddle third\b/.test(text)) return 'middle_third';
+  if (/\bbottom third\b/.test(text)) return 'bottom_third';
   if (/\b(upper left|top left|top-left|upper-left)\b/.test(text)) return 'top_left';
   if (/\b(upper right|top right|top-right|upper-right)\b/.test(text)) return 'top_right';
   if (/\b(lower left|bottom left|bottom-left|lower-left)\b/.test(text)) return 'bottom_left';
@@ -268,10 +274,6 @@ function parseSpatialTarget(text: string): SpatialTarget | null {
   if (/\b(right half|right side|right)\b/.test(text)) return 'right_half';
   if (/\b(top half|upper half|top side|top)\b/.test(text)) return 'top_half';
   if (/\b(bottom half|lower half|bottom side|bottom)\b/.test(text)) return 'bottom_half';
-  if (/\b(left third)\b/.test(text)) return 'left_third';
-  if (/\b(right third)\b/.test(text)) return 'right_third';
-  if (/\b(top third)\b/.test(text)) return 'top_third';
-  if (/\b(bottom third)\b/.test(text)) return 'bottom_third';
   if (/\b(center|middle)\b/.test(text)) return 'center';
   return null;
 }
@@ -550,15 +552,19 @@ export function parseConversationalCommand(
 
   // 5. Directional Lighting ("add soft light coming from the upper left", etc.)
   if (/\b(light|glow|sunlight|sunbeam|illumination)\b/.test(text) && /\b(from|coming from|upper|lower|top|bottom|left|right)\b/.test(text)) {
-    const direction = parseLightDirection(text);
+    const source = text.match(/\bfrom\s+(?:the\s+)?((?:(?:upper|lower|top|bottom)[\s-]+)?(?:left|right)|top|bottom|above|below)\b/);
+    const direction = parseLightDirection(source?.[1].replace(/\s+/g, ' ') ?? text);
+    const scope = source
+      ? extractRegionSpec(text.replace(source[0], ' '), Boolean(options.hasActiveSelection))
+      : { region, label: regionLabel };
     const softness = /\b(soft|gentle|diffused)\b/.test(text) ? 0.9 : /\b(hard|harsh|sharp)\b/.test(text) ? 0.35 : 0.75;
     const warmth = /\b(warm|golden|sun)\b/.test(text) ? 35 : /\b(cool|blue|cold)\b/.test(text) ? -28 : 12;
     const intensity = Number(Math.min(0.85, 0.38 * mag).toFixed(2));
     return {
       action: 'lighting',
       operation: 'directional_light',
-      region,
-      regionLabel,
+      region: scope.region,
+      regionLabel: scope.label,
       parameters: {},
       lighting: {
         direction,
@@ -569,7 +575,7 @@ export function parseConversationalCommand(
       },
       confidence: 0.92,
       requiresClarification: false,
-      summary: `Add directional light from ${direction.replace('_', ' ')} on ${regionLabel}`,
+      summary: `Add directional light from ${direction.replace('_', ' ')} on ${scope.label}`,
     };
   }
 
