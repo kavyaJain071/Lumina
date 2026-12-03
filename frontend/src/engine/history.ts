@@ -3,6 +3,17 @@ import { AiEditOperation, DocumentTab, HistoryEntry, HistorySnapshot, Layer } fr
 
 const MAX_HISTORY = 40;
 
+export function replaceAiOperation(doc: DocumentTab, editId: string, result: AiEditOperation): DocumentTab {
+  const operations = doc.aiOperations ?? [];
+  const existing = operations.find((operation) => operation.id === editId);
+  if (!existing) return doc;
+  const replacement = { ...result, id: existing.id, enabled: existing.enabled, createdAt: existing.createdAt };
+  return {
+    ...doc,
+    aiOperations: operations.map((operation) => operation.id === editId ? replacement : operation),
+  };
+}
+
 export function cloneAiOperation(op: AiEditOperation): AiEditOperation {
   return {
     ...op,
