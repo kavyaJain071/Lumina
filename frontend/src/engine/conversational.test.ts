@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseConversationalCommand } from './intentParser';
+import { planConversationalOperations } from './operationPlanner';
 import { applyConversationalEditToImageData, applyDirectionalLightToImageData } from './parametricEffects';
 import { combineRegionMasks, createSpatialMask } from './regionResolver';
 import { AiEditOperation } from './types';
@@ -14,6 +15,46 @@ function makeImageData(w: number, h: number, r = 100, g = 100, b = 100): ImageDa
   }
   return { data, width: w, height: h, colorSpace: 'srgb' } as ImageData;
 }
+
+describe('Scoped Relight', () => {
+  it('shows the sky exclusion in the Morning Light plan and operation label', () => {
+    const plan = planConversationalOperations('Make this look like morning light, but keep the sky as is.');
+    expect(plan.summary).toBe('Apply Morning Light preset to Entire Image (excluding Sky)');
+    expect(plan.operations[0].label).toBe(plan.summary);
+    expect(plan.operations[0].region).toEqual({
+      type: 'combined',
+      op: 'exclude',
+      left: { type: 'global', target: 'entire_image' },
+      right: { type: 'semantic', target: 'sky' },
+    });
+  });
+
+  it('intersects sky and left half for the scoped brightening command', () => {
+    const plan = planConversationalOperations('Brighten only the left half of the sky.');
+    expect(plan.operations[0].region).toEqual({
+      type: 'combined',
+      op: 'intersect',
+      left: { type: 'semantic', target: 'sky' },
+      right: { type: 'spatial', target: 'left_half' },
+    });
+    expect(plan.operations[0].parameters.exposure).toBeGreaterThan(0);
+  });
+
+  it('renders each of the six PRD presets distinctly', () => {
+    const presets = ['Morning Light', 'Golden Hour', 'Overcast', 'Blue Hour', 'Studio Lighting', 'Neon Night'];
+    const rendered = presets.map((preset) => {
+      const plan = planConversationalOperations(`Apply ${preset}`);
+      const op = plan.operations[0];
+      expect(op.presetName).toBe(preset);
+      const image = makeImageData(4, 4, 110, 95, 80);
+      const original = image.data.slice();
+      applyConversationalEditToImageData(image, op.parameters, op.lighting, op.effects);
+      expect(image.data).not.toEqual(original);
+      return image.data.join(',');
+    });
+    expect(new Set(rendered).size).toBe(presets.length);
+  });
+});
 
 describe('Phase 4: Intent Parser', () => {
   it('parses localized exposure & magnitude ("Brighten the sky a little")', () => {

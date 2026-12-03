@@ -155,8 +155,10 @@ export function planConversationalOperations(
     };
   }
 
-  // 1. Targeted refinement of a specific parameter / region / sub-operation in the latest plan
-  if (latestOp?.conversational) {
+  const singleCheck = parseConversationalCommand(trimmed, options);
+
+  // Explicit preset commands start a new plan, even when they include an exclusion.
+  if (latestOp?.conversational && singleCheck.action !== 'preset') {
     // "Undo the warmth but keep the contrast" / "Keep the warmth but remove the vignette" / "Undo the brightness adjustment"
     const undoSpecificMatch = text.match(/\b(?:undo|remove|disable|drop)\s+(?:the\s+)?([a-z]+)(?:\s+adjustment)?\b/);
     if (undoSpecificMatch && !/\b(?:last|previous)\s+(?:edit|lighting|change)\b/.test(text)) {
@@ -261,7 +263,6 @@ export function planConversationalOperations(
   }
 
   // 2. Global Undo / Redo (when not targeting a specific sub-parameter)
-  const singleCheck = parseConversationalCommand(trimmed, options);
   if (singleCheck.action === 'undo' || singleCheck.action === 'redo') {
     return {
       action: singleCheck.action,
@@ -340,10 +341,13 @@ export function planConversationalOperations(
 
     const finalRegion = applyExclusion(parsed.region, globalExclusion);
     const finalRegionLabel = formatRegionLabel(finalRegion);
+    const label = parsed.summary.endsWith(parsed.regionLabel)
+      ? `${parsed.summary.slice(0, -parsed.regionLabel.length)}${finalRegionLabel}`
+      : parsed.summary;
 
     operations.push({
       operationType: parsed.presetName ? `preset:${parsed.presetName}` : parsed.operation,
-      label: parsed.summary,
+      label,
       region: finalRegion,
       regionLabel: finalRegionLabel,
       parameters: clampParameters(parsed.parameters),
