@@ -3,7 +3,8 @@ import { getLayerStateSignature } from './compositor';
 import { applyHistoryIndex, createSnapshot, pushHistory } from './history';
 import { planConversationalOperations } from './operationPlanner';
 import { buildAiDisclosureReport, serializeDocument } from './projectSerializer';
-import { createRectMask, paintSelectionDab } from './selection';
+import { resolveRegionToMask } from './regionResolver';
+import { combineSelections, createRectMask, paintSelectionDab } from './selection';
 import { AiEditOperation, DEFAULT_ADJUSTMENTS, DocumentTab, Layer } from './types';
 
 function makeMockCanvas(width = 100, height = 100): HTMLCanvasElement {
@@ -226,7 +227,7 @@ describe('Phase 7 E2E Integration Workflows', () => {
   });
 
   it('Workflow D: Conversational AI → Smart Remove ("Remove the person on the left and warm the sky")', () => {
-    const plan = planConversationalOperations('Remove the person on the left and warm the sky');
+    const plan = planConversationalOperations('Remove the person on the left and warm the sky', { hasActiveSelection: true });
     expect(plan.action).toBe('plan');
 
     const removalOps = plan.operations.filter((op) => op.isRemoval);
@@ -235,9 +236,28 @@ describe('Phase 7 E2E Integration Workflows', () => {
     expect(removalOps).toHaveLength(1);
     expect(removalOps[0].operationType).toBe('smart_remove');
     expect(removalOps[0].isRemoval).toBe(true);
+    expect(removalOps[0].region).toEqual({
+      type: 'combined',
+      op: 'intersect',
+      left: { type: 'semantic', target: 'person' },
+      right: { type: 'spatial', target: 'left_half' },
+    });
 
     expect(adjustOps.length).toBeGreaterThanOrEqual(1);
     expect(adjustOps[0].parameters.temperature).toBeGreaterThan(0);
+  });
+
+  it('hands the existing mask to Smart Remove when a command refers to the selected object', async () => {
+    const selectedMask = createRectMask(40, 40, 10, 10, 12, 12);
+    const selection = combineSelections(null, selectedMask, 40, 40, 'replace');
+    const plan = planConversationalOperations('Erase that bin', { hasActiveSelection: true });
+    expect(plan.operations[0]).toMatchObject({
+      isRemoval: true,
+      region: { type: 'global', target: 'current_selection' },
+      regionLabel: 'Current Selection',
+    });
+    const resolved = await resolveRegionToMask(plan.operations[0].region, makeMockCanvas(40, 40), 'image', selection);
+    expect(resolved.mask).toEqual(selectedMask);
   });
 
   it('Workflow E & F: Project serialization persists committed aiOperations and excludes previews', () => {

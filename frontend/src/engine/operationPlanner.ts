@@ -284,7 +284,15 @@ export function planConversationalOperations(
       /\b(remove|erase|delete)\b/.test(cl) &&
       !/\b(vignette|warmth|contrast|brightness|exposure|blur|sharpen|effect)\b/.test(cl)
     ) {
-      const { region, label } = extractRegionSpec(clause, Boolean(options.hasActiveSelection));
+      let { region } = extractRegionSpec(clause, Boolean(options.hasActiveSelection));
+      if (
+        options.hasActiveSelection &&
+        region.type === 'global' && region.target === 'entire_image' &&
+        /\b(?:remove|erase|delete)\s+(?:this|that|these|those|it|them)\b/i.test(clause)
+      ) {
+        region = { type: 'global', target: 'current_selection' };
+      }
+      const label = formatRegionLabel(region);
       operations.push({
         operationType: 'smart_remove',
         label: `Smart Remove: ${label}`,

@@ -1476,9 +1476,13 @@ export default function App() {
                           previousConversationalOps: prevConvOps,
                         });
 
-                        // If SLM is enabled and command isn't a quick undo/redo/refinement, try SLM first
+                        // Keep removal commands grounded in the editor's active selection.
+                        const usesSelectionForRemoval = plan.operations.some(
+                          (op) => op.isRemoval && op.region.type === 'global' && op.region.target === 'current_selection'
+                        );
                         if (
                           slmStatus?.enabled &&
+                          !usesSelectionForRemoval &&
                           plan.action !== 'undo' &&
                           plan.action !== 'redo' &&
                           plan.action !== 'refine_plan'
