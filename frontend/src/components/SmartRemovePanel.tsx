@@ -76,11 +76,12 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
   } = props;
 
   const aiOps: AiEditOperation[] = (doc.aiOperations ?? []).filter((op) => !op.conversational);
+  const controlsRef = React.useRef<HTMLDivElement>(null);
 
   return (
-    <div style={{ padding: 10, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div className="lumina-smart-remove" style={{ padding: 10, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
       {/* Smart Remove Controls */}
-      <div style={cardStyle}>
+      <div ref={controlsRef} style={cardStyle}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           <span style={{ fontWeight: 700, fontSize: 11, color: '#93c5fd', display: 'flex', alignItems: 'center', gap: 5 }}>
             <Sparkles size={13} /> SMART REMOVE
@@ -486,7 +487,13 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
           )}
 
           <div style={{ display: 'flex', gap: 6 }}>
-            <button style={{ ...miniBtn, flex: 1 }} onClick={() => props.onRefineMaskFromOp(op.id)}>
+            <button
+              style={{ ...miniBtn, flex: 1 }}
+              onClick={() => {
+                props.onRefineMaskFromOp(op.id);
+                controlsRef.current?.scrollIntoView({ block: 'start', inline: 'nearest' });
+              }}
+            >
               Load / Refine Mask
             </button>
           </div>

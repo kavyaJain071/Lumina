@@ -59,26 +59,14 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   onResetColors,
 }) => {
   return (
-    <aside
-      style={{
-        width: 44,
-        backgroundColor: '#202024',
-        borderRight: '1px solid #303036',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        paddingTop: 8,
-        paddingBottom: 10,
-        justifyContent: 'space-between',
-        flexShrink: 0,
-      }}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, width: '100%', alignItems: 'center' }}>
+    <aside className="lumina-tools">
+      <div className="lumina-tool-buttons">
         {TOOLS.map((t) => {
           const active = activeTool === t.id;
           return (
             <button
               key={t.id}
+              data-tool={t.id}
               title={`${t.label} (${t.shortcut})`}
               onClick={() => onSelectTool(t.id)}
               style={{
@@ -101,7 +89,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
       </div>
 
       {/* Foreground / Background color swatches */}
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+      <div className="lumina-tool-colors">
         <div style={{ position: 'relative', width: 30, height: 30 }}>
           <input
             type="color"

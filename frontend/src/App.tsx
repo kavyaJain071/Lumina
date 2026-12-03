@@ -518,6 +518,11 @@ export default function App() {
           };
           layer.thumbnailUrl = generateLayerThumbnail(layer);
 
+          const viewport = document.querySelector<HTMLElement>('[data-testid="canvas-viewport"]');
+          const fitZoom = viewport?.clientWidth && viewport.clientHeight
+            ? fitToScreenViewport(img.width, img.height, viewport.clientWidth, viewport.clientHeight).zoom
+            : 1;
+
           // Always open images as a new document tab with correct dimensions
           const newDoc: DocumentTab = {
             id: crypto.randomUUID(),
@@ -529,7 +534,7 @@ export default function App() {
             selection: null,
             history: [],
             historyIndex: -1,
-            zoom: Math.min(1, 700 / Math.max(img.width, img.height)),
+            zoom: Math.min(1, fitZoom, 700 / Math.max(img.width, img.height)),
             panX: 0,
             panY: 0,
             showGrid: false,
@@ -888,6 +893,7 @@ export default function App() {
 
       {/* Document Tabs Bar */}
       <div
+        className="lumina-document-tabs"
         style={{
           height: 28,
           backgroundColor: '#18181b',
@@ -2198,7 +2204,7 @@ export default function App() {
                 }}
                 onRefineMaskFromOp={(opId) => {
                   const op = activeDoc.aiOperations?.find((o) => o.id === opId);
-                  if (!op) return;
+                  if (!op || !activeDoc.layers.some((layer) => layer.id === op.targetLayerId)) return;
                   const sel = combineSelections(
                     null,
                     op.maskData,
@@ -2207,7 +2213,17 @@ export default function App() {
                     'replace'
                   );
                   if (sel) {
-                    updateActiveDoc((d) => ({ ...d, selection: sel }), 'Load AI Mask for Refinement');
+                    setActiveTool('smart-remove');
+                    setSrShowMaskOverlay(true);
+                    setSrOriginalAiMask(new Uint8Array(op.maskData));
+                    setSrMethod('Edit Card Mask');
+                    setSrConfidence(op.confidence ?? null);
+                    setSrStage('selection_ready');
+                    setSrError(null);
+                    updateActiveDoc(
+                      (d) => ({ ...d, activeLayerId: op.targetLayerId, selection: sel }),
+                      'Load AI Mask for Refinement'
+                    );
                   }
                 }}
                 onDeleteOperation={(opId) =>
