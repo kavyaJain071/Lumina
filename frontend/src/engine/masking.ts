@@ -1,4 +1,13 @@
 import { BrushSettings, LayerMask, SelectionState } from './types';
+import { featherMaskInPlace } from './selection';
+
+export function cropLayerMask(mask: LayerMask, x: number, y: number, width: number, height: number): LayerMask {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d')!.drawImage(mask.canvas, -x, -y);
+  return { ...mask, canvas };
+}
 
 export function createLayerMask(
   width: number,
@@ -69,7 +78,7 @@ export function paintBrushDab(
   const ctx = targetCanvas.getContext('2d')!;
   const r = Math.max(1, brush.size / 2);
   const hardness = Math.max(0, Math.min(1, brush.hardness / 100));
-  const alpha = Math.max(0.01, Math.min(1, (brush.opacity / 100) * (brush.flow / 100)));
+  const alpha = Math.max(0, Math.min(1, (brush.opacity / 100) * (brush.flow / 100)));
 
   ctx.save();
   if (options.erase) {
@@ -85,31 +94,16 @@ export function paintBrushDab(
     const ox = Math.floor(x - r - 2);
     const oy = Math.floor(y - r - 2);
 
-    const grad = tctx.createRadialGradient(x - ox, y - oy, r * hardness, x - ox, y - oy, r);
-    grad.addColorStop(0, brush.color);
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-
-    tctx.globalAlpha = alpha;
-    tctx.fillStyle = options.erase ? '#000000' : grad;
-    if (options.erase) {
-      const eGrad = tctx.createRadialGradient(x - ox, y - oy, r * hardness, x - ox, y - oy, r);
-      eGrad.addColorStop(0, 'rgba(0,0,0,1)');
-      eGrad.addColorStop(1, 'rgba(0,0,0,0)');
-      tctx.fillStyle = eGrad;
-    }
-    tctx.beginPath();
-    tctx.arc(x - ox, y - oy, r, 0, Math.PI * 2);
-    tctx.fill();
+    paintBrushDab(temp, x - ox, y - oy, brush);
 
     const img = tctx.getImageData(0, 0, temp.width, temp.height);
     const sel = options.selection;
     for (let py = 0; py < temp.height; py++) {
       const docY = oy + py;
-      if (docY < 0 || docY >= sel.height) continue;
       for (let px = 0; px < temp.width; px++) {
         const docX = ox + px;
-        if (docX < 0 || docX >= sel.width) continue;
-        const sVal = sel.mask[docY * sel.width + docX] / 255;
+        const inside = docY >= 0 && docY < sel.height && docX >= 0 && docX < sel.width;
+        const sVal = inside ? sel.mask[docY * sel.width + docX] / 255 : 0;
         const idx = (py * temp.width + px) * 4 + 3;
         img.data[idx] = Math.round(img.data[idx] * sVal);
       }
@@ -157,5 +151,6 @@ export function getEffectiveMaskAlpha(mask: LayerMask, docW: number, docH: numbe
     // Density blends between full reveal (255) and masked value
     out[px] = Math.round(255 * (1 - density) + val * density);
   }
+  if (mask.feather > 0) featherMaskInPlace(out, docW, docH, Math.min(mask.feather, Math.max(docW, docH)));
   return out;
 }

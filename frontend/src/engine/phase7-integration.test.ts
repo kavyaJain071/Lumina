@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getLayerStateSignature } from './compositor';
+import { getEffectiveMaskAlpha } from './masking';
 import { applyHistoryIndex, createSnapshot, pushHistory } from './history';
 import { planConversationalOperations } from './operationPlanner';
 import { buildAiDisclosureReport, serializeDocument } from './projectSerializer';
@@ -151,6 +152,38 @@ function makeConversationalOp(overrides: Partial<AiEditOperation> = {}): AiEditO
 }
 
 describe('Phase 7 E2E Integration Workflows', () => {
+  it('keeps tonal edits in their luminance range and missing selections empty', async () => {
+    const pixels = Uint8ClampedArray.from([0, 0, 0, 255, 255, 255, 255, 255]);
+    const canvas = { width: 2, height: 1, getContext: () => ({ getImageData: () => ({ data: pixels }) }) } as unknown as HTMLCanvasElement;
+    for (const target of ['shadows', 'highlights'] as const) {
+      const result = await resolveRegionToMask({ type: 'tonal', target }, canvas, 'audit', null);
+      expect([...result.mask]).toEqual(target === 'shadows' ? [255, 0] : [0, 255]);
+    }
+    const missing = await resolveRegionToMask({ type: 'global', target: 'current_selection' }, canvas, 'audit', null);
+    expect([...missing.mask]).toEqual([0, 0]);
+    const guided = planConversationalOperations('Remove the cables and the sign');
+    expect(guided.guidedTargets).toEqual(['Cables', 'Sign']);
+    expect(guided.operations.every(op => op.region.type === 'global' && op.region.target === 'current_selection')).toBe(true);
+  });
+  it('feathers a stored layer mask without changing its source pixels', () => {
+    const rgba = Uint8ClampedArray.from([0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255]);
+    const canvas = { getContext: () => ({ getImageData: () => ({ data: rgba }) }) } as unknown as HTMLCanvasElement;
+    const mask = { canvas, density: 100, enabled: true, feather: 1, inverted: false, showOverlay: false };
+    expect([...getEffectiveMaskAlpha(mask, 3, 1)]).toEqual([85, 85, 85]);
+    expect([...getEffectiveMaskAlpha({ ...mask, feather: 0 }, 3, 1)]).toEqual([0, 255, 0]);
+  });
+  it('stores grouped masks once using their PNG representation', () => {
+    const op = makeConversationalOp();
+    op.conversational!.subOperations = [{
+      id: 'sub', operationType: 'brighten', label: 'Brighten', regionLabel: 'Sky',
+      regionSpec: { type: 'global', target: 'entire_image' }, maskData: op.maskData,
+      maskPreviewUrl: op.maskPreviewUrl, maskAreaPercent: 100, segmentationMethod: 'global',
+      executionType: 'parametric', adjustments: {}, enabled: true, intensityScale: 1,
+    }];
+    const sub = serializeDocument(makeTestDoc([op])).aiOperations![0].conversational!.subOperations![0];
+    expect(sub).not.toHaveProperty('maskData');
+    expect(sub.maskDataUrl).toBe(op.maskPreviewUrl);
+  });
   it('Workflow A: Unified history snapshot & undo/redo track adjustments and committed AI ops while excluding previews', () => {
     withMockDocument(() => {
       const committedOp = makeSmartRemoveOp();

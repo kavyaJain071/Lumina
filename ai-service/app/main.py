@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 import logging
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import INFERENCE_TIMEOUT_SEC, MAX_CONCURRENT_JOBS
 from app.services.inpainting_service import inpainting_service
@@ -55,8 +55,8 @@ class SegmentRequest(BaseModel):
 class InpaintRequest(BaseModel):
     imageBase64: str
     maskBase64: str
-    dilation: int = 2
-    feather: int = 2
+    dilation: int = Field(default=2, ge=-10, le=20)
+    feather: int = Field(default=2, ge=0, le=20)
 
 
 class ParseIntentRequest(BaseModel):
@@ -66,6 +66,20 @@ class ParseIntentRequest(BaseModel):
 # Helper semaphore to limit concurrent jobs
 # ---------------------------------------------------------------------------
 _semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+
+
+async def run_inference(operation, *args):
+    await _semaphore.acquire()
+    worker = asyncio.create_task(asyncio.to_thread(operation, *args))
+
+    def release_slot(finished):
+        _semaphore.release()
+        if not finished.cancelled():
+            finished.exception()  # Observe failures even if the request timed out.
+
+    worker.add_done_callback(release_slot)
+    return await asyncio.wait_for(asyncio.shield(worker), timeout=INFERENCE_TIMEOUT_SEC)
+
 
 # ---------------------------------------------------------------------------
 # Health & readiness endpoints – ensure models are loaded before reporting
@@ -111,27 +125,22 @@ async def parse_intent_endpoint(req: ParseIntentRequest):
 async def segment_endpoint(req: SegmentRequest):
     if not req.points and not req.box:
         raise HTTPException(status_code=400, detail="Either points or box prompt is required")
+    if any(len(point) != 2 for point in req.points or []):
+        raise HTTPException(status_code=400, detail="Each point needs two coordinates")
+    if req.labels is not None and (len(req.labels) != len(req.points or []) or any(label not in (0, 1) for label in req.labels)):
+        raise HTTPException(status_code=400, detail="Each point needs one binary label")
+    if req.box is not None and (len(req.box) != 4 or req.box[0] >= req.box[2] or req.box[1] >= req.box[3]):
+        raise HTTPException(status_code=400, detail="Expected a nonempty box with four ordered coordinates")
     try:
         img = decode_base64_image(req.imageBase64)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid image: {exc}") from exc
-    async with _semaphore:
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(
-                    segmentation_service.segment,
-                    img,
-                    req.points,
-                    req.labels,
-                    req.box,
-                    req.multimaskOutput,
-                ),
-                timeout=INFERENCE_TIMEOUT_SEC,
-            )
-        except asyncio.TimeoutError as exc:
-            raise HTTPException(status_code=504, detail="SAM segmentation timed out") from exc
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Segmentation failed: {exc}") from exc
+    try:
+        return await run_inference(segmentation_service.segment, img, req.points, req.labels, req.box, req.multimaskOutput)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="SAM segmentation timed out") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Segmentation failed: {exc}") from exc
 
 # ---------------------------------------------------------------------------
 # Inpainting endpoint
@@ -143,21 +152,11 @@ async def inpaint_endpoint(req: InpaintRequest):
         mask = decode_base64_mask(req.maskBase64, img.width, img.height)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid image or mask: {exc}") from exc
-    async with _semaphore:
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(
-                    inpainting_service.inpaint,
-                    img,
-                    mask,
-                    req.dilation,
-                    req.feather,
-                ),
-                timeout=INFERENCE_TIMEOUT_SEC,
-            )
-        except asyncio.TimeoutError as exc:
-            raise HTTPException(status_code=504, detail="LaMa inpainting timed out") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Inpainting failed: {exc}") from exc
+    try:
+        return await run_inference(inpainting_service.inpaint, img, mask, req.dilation, req.feather)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="LaMa inpainting timed out") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Inpainting failed: {exc}") from exc

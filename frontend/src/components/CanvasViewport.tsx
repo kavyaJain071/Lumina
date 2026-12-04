@@ -781,6 +781,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           const workingCanvas = getWorkingLayerCanvas(doc, activeLayer);
           segmentWithSam({ layerCanvas: workingCanvas, points: pts, signal: segSignal })
             .then((samRes) => {
+              if (segSignal?.aborted) return;
               const best = samRes.candidates[0];
               if (!best) {
                 onSmartRemoveSegmentError?.('SAM returned no object mask at that point. Try clicking directly on the object.');

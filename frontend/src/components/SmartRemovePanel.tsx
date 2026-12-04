@@ -15,6 +15,7 @@ import { MaskValidation } from '../engine/smartRemove';
 import { AiEditOperation, BrushSettings, DocumentTab, InpaintMode, SmartRemoveStage, ToolId } from '../engine/types';
 
 interface SmartRemovePanelProps {
+  guidedControls?: React.ReactNode;
   doc: DocumentTab;
   activeTool?: ToolId;
   brush?: BrushSettings;
@@ -93,7 +94,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
         </div>
 
         <div style={{ fontSize: 10, color: '#a1a1aa', marginBottom: 8 }}>
-          1. Click or scribble on an object with Smart Remove (R). 2. Refine mask. 3. Click Remove.
+          {props.guidedControls ?? '1. Click or scribble on an object with Smart Remove (R). 2. Refine mask. 3. Click Remove.'}
         </div>
 
         {/* Mask Validation & Area */}
@@ -337,7 +338,7 @@ export const SmartRemovePanel: React.FC<SmartRemovePanelProps> = (props) => {
         ) : (
           <button
             onClick={props.onRunRemove}
-            disabled={!doc.selection?.active}
+            disabled={!doc.selection?.active || Boolean(props.guidedControls)}
             style={{
               ...primaryBtn,
               opacity: doc.selection?.active ? 1 : 0.45,

@@ -32,12 +32,17 @@ backend/uploads/
 ai-service/.venv/
 __pycache__/
 *.pyc
+*.tsbuildinfo
 .pytest_cache/
 
 *.md
 !README.md
+bug_audit.md
 planning/*.md
 
 
 # Worktrees
 .worktrees/
+
+
+.playwright-mcp

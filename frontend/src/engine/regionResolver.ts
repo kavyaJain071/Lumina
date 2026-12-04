@@ -289,10 +289,22 @@ export async function resolveRegionToMask(
   const w = layerCanvas.width;
   const h = layerCanvas.height;
 
+  if (spec.type === 'tonal') {
+    const pixels = layerCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+    const mask = new Uint8Array(w * h);
+    for (let i = 0; i < mask.length; i++) {
+      const p = i * 4;
+      const luma = (0.2126 * pixels[p] + 0.7152 * pixels[p + 1] + 0.0722 * pixels[p + 2]) / 255;
+      const weight = spec.target === 'shadows' ? 1 - 2 * luma : 2 * luma - 1;
+      mask[i] = Math.round(Math.max(0, weight) * pixels[p + 3]);
+    }
+    return { mask, label: spec.target, usedAiModel: false, method: 'Luminance mask', cacheHit: false };
+  }
+
   if (spec.type === 'global') {
-    if (spec.target === 'current_selection' && currentSelection?.active) {
+    if (spec.target === 'current_selection') {
       return {
-        mask: new Uint8Array(currentSelection.mask),
+        mask: currentSelection?.active ? new Uint8Array(currentSelection.mask) : new Uint8Array(w * h),
         label: 'Current Selection',
         usedAiModel: false,
         method: 'Active Selection Mask',

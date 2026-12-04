@@ -96,6 +96,25 @@ describe('Phase 5: Compound Operation Planning & Flexible NL', () => {
 describe('Phase 5: Targeted Plan Refinements', () => {
   const prevOp = makeDummyOp();
 
+  it('applies standalone Less to the latest card intensity', () => {
+    const olderOp = makeDummyOp({ id: 'older' });
+    const plan = planConversationalOperations('Less.', { previousConversationalOps: [olderOp, prevOp] });
+    expect(plan.action).toBe('refine_plan');
+    expect(plan.operations).toEqual([]);
+    expect(plan.refinement).toMatchObject({ targetOpId: prevOp.id, kind: 'scale_all', multiplier: 0.72 });
+  });
+
+  it('applies additive warmth to the latest card even when it has no temperature setting', () => {
+    const plan = planConversationalOperations('A bit warmer', {
+      previousConversationalOps: [makeDummyOp({ conversational: { ...prevOp.conversational!, adjustments: {} } })],
+    });
+    expect(plan.action).toBe('refine_plan');
+    expect(plan.operations).toEqual([]);
+    expect(plan.refinement).toMatchObject({ targetOpId: prevOp.id, paramKey: 'temperature', delta: 7 });
+    expect(planConversationalOperations('A bit warmer').action).toBe('plan');
+    expect(planConversationalOperations('Less').action).toBe('clarify');
+  });
+
   it('plans a new scoped Morning Light edit when a previous edit exists', () => {
     const plan = planConversationalOperations('Make this look like morning light while keeping the sky unchanged.', {
       previousConversationalOps: [prevOp],
