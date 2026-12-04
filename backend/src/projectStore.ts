@@ -1,7 +1,4 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { v4 as uuidv4 } from 'uuid';
-import { PROJECTS_DIR } from './config.js';
+import { randomUUID } from 'node:crypto';
 
 export interface ProjectSummary {
   id: string;
@@ -27,74 +24,49 @@ export interface StoredProject extends ProjectPayload {
   updatedAt: string;
 }
 
-function sanitizeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_-]/g, '');
+export function isProjectId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id);
 }
 
-function projectPath(id: string): string {
-  return path.join(PROJECTS_DIR, `${sanitizeId(id)}.json`);
-}
+export class SessionStore {
+  private projects = new Map<string, { project: StoredProject; bytes: number }>();
+  readonly uploads = new Map<string, Buffer>();
+  private bytes = 0;
 
-export async function listProjects(): Promise<ProjectSummary[]> {
-  const files = await fs.readdir(PROJECTS_DIR);
-  const summaries: ProjectSummary[] = [];
+  constructor(private readonly limit = 128 * 1024 * 1024) {}
 
-  for (const file of files) {
-    if (!file.endsWith('.json')) continue;
-    try {
-      const raw = await fs.readFile(path.join(PROJECTS_DIR, file), 'utf-8');
-      const parsed = JSON.parse(raw) as StoredProject;
-      const doc = parsed.document as { layers?: unknown[] } | undefined;
-      summaries.push({
-        id: parsed.id,
-        name: parsed.name,
-        width: parsed.width,
-        height: parsed.height,
-        createdAt: parsed.createdAt,
-        updatedAt: parsed.updatedAt,
-        layerCount: Array.isArray(doc?.layers) ? doc.layers.length : 0,
-      });
-    } catch {
-      // Skip malformed project files
-    }
+  listProjects(): ProjectSummary[] {
+    return Array.from(this.projects.values(), ({ project }) => {
+      const { document, ...summary } = project;
+      return { ...summary, layerCount: (document as { layers: unknown[] }).layers.length };
+    }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-}
+  getProject(id: string) { return this.projects.get(id)?.project; }
 
-export async function getProject(id: string): Promise<StoredProject | null> {
-  try {
-    const raw = await fs.readFile(projectPath(id), 'utf-8');
-    return JSON.parse(raw) as StoredProject;
-  } catch {
-    return null;
+  saveProject(payload: ProjectPayload) {
+    const id = payload.id ?? randomUUID();
+    const existing = this.projects.get(id);
+    const now = new Date().toISOString();
+    const project = { ...payload, id, createdAt: existing?.project.createdAt ?? now, updatedAt: now };
+    const bytes = Buffer.byteLength(JSON.stringify(project));
+    const total = this.bytes - (existing?.bytes ?? 0) + bytes;
+    if (total > this.limit) throw new RangeError('Session storage is full');
+    this.projects.set(id, { project, bytes });
+    this.bytes = total;
+    return project;
   }
-}
 
-export async function saveProject(payload: ProjectPayload): Promise<StoredProject> {
-  const now = new Date().toISOString();
-  const id = payload.id ? sanitizeId(payload.id) : uuidv4();
-  const existing = await getProject(id);
+  deleteProject(id: string) {
+    const entry = this.projects.get(id);
+    if (!entry) return false;
+    this.bytes -= entry.bytes;
+    return this.projects.delete(id);
+  }
 
-  const stored: StoredProject = {
-    id,
-    name: payload.name || 'Untitled Project',
-    width: payload.width,
-    height: payload.height,
-    document: payload.document,
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  };
-
-  await fs.writeFile(projectPath(id), JSON.stringify(stored, null, 2), 'utf-8');
-  return stored;
-}
-
-export async function deleteProject(id: string): Promise<boolean> {
-  try {
-    await fs.unlink(projectPath(id));
-    return true;
-  } catch {
-    return false;
+  saveUpload(filename: string, bytes: Buffer) {
+    if (this.bytes + bytes.length > this.limit) throw new RangeError('Session storage is full');
+    this.uploads.set(filename, bytes);
+    this.bytes += bytes.length;
   }
 }

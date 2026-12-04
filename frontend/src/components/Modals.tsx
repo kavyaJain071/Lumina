@@ -72,14 +72,16 @@ export const NewDocModal: React.FC<{
 export const ProjectsModal: React.FC<{
   projects: ProjectSummaryItem[];
   onClose: () => void;
+  onEndSession: () => void;
   onLoad: (id: string) => void;
   onDelete: (id: string) => void;
-}> = ({ projects, onClose, onLoad, onDelete }) => {
+}> = ({ projects, onClose, onLoad, onDelete, onEndSession }) => {
   return (
     <div style={backdropStyle}>
       <div style={{ ...modalStyle, width: 460 }}>
         <div style={headerStyle}>
-          <span>Saved Projects</span>
+          <span>Session Projects</span>
+          <button onClick={onEndSession} style={secondaryBtn}>End session and clear copies</button>
           <button onClick={onClose} style={closeBtnStyle}>
             <X size={15} />
           </button>

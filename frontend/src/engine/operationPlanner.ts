@@ -35,6 +35,7 @@ export interface PlannedPlanRefinement {
   paramKey?: keyof BasicAdjustments | 'vignette' | 'blur' | 'sharpen' | 'lighting';
   multiplier?: number;
   delta?: number;
+  targetSubOperationId?: string;
   targetRegionLabel?: string;
   excludeRegion?: RegionSpec;
   summary: string;
@@ -47,6 +48,7 @@ export interface ConversationalOperationPlan {
   operations: PlannedOperationItem[];
   refinement?: PlannedPlanRefinement;
   clarificationQuestion?: string;
+  guidedTargets?: string[];
 }
 
 function clampParameters(params: Partial<BasicAdjustments>): Partial<BasicAdjustments> {
@@ -156,9 +158,60 @@ export function planConversationalOperations(
   }
 
   const singleCheck = parseConversationalCommand(trimmed, options);
+  const pair = trimmed.match(/^(?:please\s+)?(?:remove|erase|delete)\s+(?:the\s+)?([\w -]+?)\s+and\s+(?:the\s+)?([\w -]+?)[.!?]?$/i);
+  if (pair && !/\b(?:warmth|contrast|brightness|exposure|blur|sharpen|vignette|adjustment|effect|brighten|darken|warm|cool|apply|increase|reduce)\b/i.test(trimmed)) {
+    const targets = pair.slice(1).map(name => name[0].toUpperCase() + name.slice(1));
+    return {
+      action: 'plan', rawCommand, summary: 'Select each removal target', guidedTargets: targets,
+      operations: targets.map(regionLabel => ({
+        operationType: 'smart_remove', label: `Select ${regionLabel}`, regionLabel,
+        region: { type: 'global', target: 'current_selection' }, parameters: {}, isRemoval: true,
+      })),
+    };
+  }
+  if (/\b(?:look|appear)\s+(?:\d+\s+years?\s+)?(?:younger|older)\b/.test(text)) {
+    return { action: 'clarify', rawCommand, summary: 'Age edit outside scope', operations: [],
+      clarificationQuestion: 'Age and identity edits are outside this editor’s scope. Would you like to adjust the portrait lighting?' };
+  }
 
   // Explicit preset commands start a new plan, even when they include an exclusion.
   if (latestOp?.conversational && singleCheck.action !== 'preset') {
+    if (singleCheck.action === 'refine' && /^less[.!?]*$/.test(text)) {
+      return {
+        action: 'refine_plan',
+        rawCommand,
+        summary: singleCheck.summary,
+        operations: [],
+        refinement: {
+          targetOpId: latestOp.id,
+          kind: 'scale_all',
+          multiplier: singleCheck.refineDelta?.intensityMultiplier,
+          summary: 'Reduced plan intensity',
+        },
+      };
+    }
+
+    const temperatureDelta = singleCheck.refineDelta?.parameterDeltas?.temperature;
+    if (temperatureDelta && /^(?:(?:a (?:bit|little)|slightly)\s+)?(?:warmer|cooler)[.!?]*$/.test(text)) {
+      const subs = latestOp.conversational.subOperations;
+      const enabled = subs?.filter((sub) => sub.enabled);
+      const target = enabled?.find((sub) => sub.adjustments.temperature !== undefined) ?? enabled?.[0] ?? subs?.[0];
+      return {
+        action: 'refine_plan',
+        rawCommand,
+        summary: singleCheck.summary,
+        operations: [],
+        refinement: {
+          targetOpId: latestOp.id,
+          kind: 'update_sub_region_param',
+          paramKey: 'temperature',
+          delta: temperatureDelta,
+          targetSubOperationId: target?.id,
+          summary: temperatureDelta > 0 ? 'Increased warmth' : 'Reduced warmth',
+        },
+      };
+    }
+
     // "Undo the warmth but keep the contrast" / "Keep the warmth but remove the vignette" / "Undo the brightness adjustment"
     const undoSpecificMatch = text.match(/\b(?:undo|remove|disable|drop)\s+(?:the\s+)?([a-z]+)(?:\s+adjustment)?\b/);
     if (undoSpecificMatch && !/\b(?:last|previous)\s+(?:edit|lighting|change)\b/.test(text)) {
@@ -292,6 +345,11 @@ export function planConversationalOperations(
       ) {
         region = { type: 'global', target: 'current_selection' };
       }
+      if (region.type === 'global' && region.target === 'entire_image') {
+        if (options.hasActiveSelection) region = { type: 'global', target: 'current_selection' };
+        else return { action: 'clarify', rawCommand, summary: 'Select the removal target', operations: [],
+          clarificationQuestion: 'Select the object or objects to remove, then run Smart Remove.' };
+      }
       const label = formatRegionLabel(region);
       operations.push({
         operationType: 'smart_remove',
@@ -342,6 +400,18 @@ export function planConversationalOperations(
       hasActiveSelection: options.hasActiveSelection,
       previousConversationalOps: prevOps,
     });
+
+    const tone = cl.match(/\b(?:warm|cool)\s+(?:the\s+)?(shadows|highlights)\b/);
+    if (tone && parsed.parameters.temperature !== undefined) {
+      const tonal: RegionSpec = { type: 'tonal', target: tone[1] === 'shadows' ? 'shadows' : 'highlights' };
+      const scoped: RegionSpec = parsed.region.type === 'global' && parsed.region.target === 'entire_image'
+        ? tonal : { type: 'combined', op: 'intersect', left: parsed.region, right: tonal };
+      const region = applyExclusion(scoped, globalExclusion);
+      operations.push({ operationType: 'temperature', region, regionLabel: formatRegionLabel(region),
+        label: `Temperature ${parsed.parameters.temperature} on ${formatRegionLabel(region)}`,
+        parameters: { temperature: parsed.parameters.temperature } });
+      continue;
+    }
 
     if (parsed.requiresClarification || parsed.action === 'clarify') {
       continue;

@@ -18,7 +18,7 @@ import {
   getWorkingLayerCanvas,
 } from './engine/compositor';
 import { applyHistoryIndex, createSnapshot, pushHistory, replaceAiOperation } from './engine/history';
-import { createLayerMask, invertMaskCanvas } from './engine/masking';
+import { createLayerMask, cropLayerMask, invertMaskCanvas } from './engine/masking';
 import {
   deserializeDocument,
   exportAiDisclosureJson,
@@ -214,6 +214,7 @@ export default function App() {
   const [srProcessing, setSrProcessing] = useState(false);
   const [srSegmenting, setSrSegmenting] = useState(false);
   const [srStage, setSrStage] = useState<SmartRemoveStage>('idle');
+  const [guided, setGuided] = useState<{ names: string[]; first: DocumentTab['selection'] } | null>(null);
   const [srShowMaskOverlay, setSrShowMaskOverlay] = useState(false);
   const [srOriginalAiMask, setSrOriginalAiMask] = useState<Uint8Array | null>(null);
   const [srProgressPct, setSrProgressPct] = useState(0);
@@ -237,6 +238,12 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const activeDoc = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  useEffect(() => {
+    setGuided(null);
+    srSegAbortRef.current?.abort();
+    setSrSegmenting(false);
+  }, [activeTabId, activeDoc?.activeLayerId, activeDoc?.width, activeDoc?.height]);
+
   const activeSrRefinement = srRefinement?.docId === activeDoc?.id ? srRefinement : null;
   const srPanelParameters = activeSrRefinement?.parameters ?? srMaskParameters;
   const srPanelMode = activeSrRefinement?.mode ?? inpaintMode;
@@ -304,6 +311,12 @@ export default function App() {
         height: activeDoc.height,
         document: serializeDocument(activeDoc),
       };
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, document: payload.document })], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = activeDoc.name.replace(/\.lumina$/i, '') + '.lumina';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       const res = await fetch('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -313,12 +326,12 @@ export default function App() {
       const data = await res.json();
       setTabs((prev) =>
         prev.map((t) =>
-          t.id === activeDoc.id ? { ...t, projectId: data.project.id, dirty: false } : t
+          t.id === activeDoc.id ? { ...t, projectId: data.project.id, dirty: t !== activeDoc && t.dirty } : t
         )
       );
       setAutosaveStatus(`Saved at ${new Date().toLocaleTimeString()}`);
     } catch {
-      setAutosaveStatus('Backend offline (local mode)');
+      setAutosaveStatus('Session save failed. Check the project download.');
     }
   }, [activeDoc]);
 
@@ -339,9 +352,13 @@ export default function App() {
         });
         if (res.ok) {
           setTabs((prev) =>
-            prev.map((t) => (t.id === activeDoc.id ? { ...t, dirty: false } : t))
+            prev.map((t) => (t === activeDoc ? { ...t, dirty: false } : t))
           );
           setAutosaveStatus(`Autosaved ${new Date().toLocaleTimeString()}`);
+        } else if (res.status === 404) {
+          setTabs(prev => prev.map(tab => tab.id === activeDoc.id && tab.projectId === activeDoc.projectId
+            ? { ...tab, projectId: undefined } : tab));
+          setAutosaveStatus('Session expired. Save to download a copy and start a new session.');
         }
       } catch {
         // Ignore silent autosave failure if backend isn't running
@@ -491,9 +508,33 @@ export default function App() {
     updateActiveDoc,
   ]);
 
+  async function openSavedDocument(serialized: Parameters<typeof deserializeDocument>[0], projectId?: string) {
+    const loaded = await deserializeDocument(serialized, projectId);
+    loaded.history = [
+      {
+        id: crypto.randomUUID(),
+        label: 'Loaded Project',
+        timestamp: Date.now(),
+        snapshot: createSnapshot(loaded),
+      },
+    ];
+    loaded.historyIndex = 0;
+    loaded.zoom = Math.min(1, 700 / Math.max(loaded.width, loaded.height));
+    setTabs((prev) => [...prev, loaded]);
+    setActiveTabId(loaded.id);
+    setShowProjectsModal(false);
+  }
+
   const handleOpenImageFiles = (files: FileList) => {
     setImportError(null);
     Array.from(files).forEach((file) => {
+      if (/\.(lumina|json)$/i.test(file.name)) {
+        void (async () => {
+          const saved = JSON.parse(await file.text());
+          await openSavedDocument(saved.document);
+        })().catch(() => setImportError('Could not open this Lumina project file.'));
+        return;
+      }
       if (!file.type.startsWith('image/')) {
         setImportError(`Unsupported file "${file.name}". Please open a PNG, JPEG, or WebP image.`);
         return;
@@ -661,20 +702,7 @@ export default function App() {
       const res = await fetch(`/api/projects/${id}`);
       if (!res.ok) return;
       const data = await res.json();
-      const loaded = await deserializeDocument(data.project.document, data.project.id);
-      loaded.history = [
-        {
-          id: crypto.randomUUID(),
-          label: 'Loaded Project',
-          timestamp: Date.now(),
-          snapshot: createSnapshot(loaded),
-        },
-      ];
-      loaded.historyIndex = 0;
-      loaded.zoom = Math.min(1, 700 / Math.max(loaded.width, loaded.height));
-      setTabs((prev) => [...prev, loaded]);
-      setActiveTabId(loaded.id);
-      setShowProjectsModal(false);
+      await openSavedDocument(data.project.document, data.project.id);
     } catch {
       // ignore
     }
@@ -682,10 +710,11 @@ export default function App() {
 
   const handleDeleteProject = async (id: string) => {
     try {
-      await fetch(`/api/projects/${id}`, { method: 'DELETE' });
+      const response = await fetch(`/api/projects/${id}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error('Delete failed');
       setSavedProjects((prev) => prev.filter((p) => p.id !== id));
     } catch {
-      // ignore
+      setAutosaveStatus('Could not delete project');
     }
   };
 
@@ -694,6 +723,7 @@ export default function App() {
     const { x, y, width, height } = pendingCrop;
     updateActiveDoc((d) => {
       const nextLayers = d.layers.map((l) => {
+        const mask = l.mask && cropLayerMask(l.mask, x, y, width, height);
         if (l.type === 'raster' && l.canvas) {
           const cropped = document.createElement('canvas');
           cropped.width = width;
@@ -706,11 +736,12 @@ export default function App() {
             width,
             height,
             canvas: cropped,
+            mask,
           };
           nextLayer.thumbnailUrl = generateLayerThumbnail(nextLayer);
           return nextLayer;
         }
-        return { ...l, width, height };
+        return { ...l, width, height, mask };
       });
       const cropMaskBytes = (src: Uint8Array, oldW: number, oldH: number): Uint8Array => {
         const out = new Uint8Array(width * height);
@@ -731,13 +762,14 @@ export default function App() {
           ...op,
           region: { ...op.region, x: op.region.x - x, y: op.region.y - y },
           maskData: croppedMask,
+          maskAreaPercent: validateMaskForInpaint(croppedMask, width, height).areaPercent,
           maskPreviewUrl: createMaskPreviewDataUrl(croppedMask, width, height),
           conversational: op.conversational
             ? {
                 ...op.conversational,
                 subOperations: op.conversational.subOperations?.map((sub) => {
                   const cm = sub.maskData.length === d.width * d.height ? cropMaskBytes(sub.maskData, d.width, d.height) : sub.maskData;
-                  return { ...sub, maskData: cm, maskPreviewUrl: createMaskPreviewDataUrl(cm, width, height) };
+                  return { ...sub, maskData: cm, maskAreaPercent: validateMaskForInpaint(cm, width, height).areaPercent, maskPreviewUrl: createMaskPreviewDataUrl(cm, width, height) };
                 }),
               }
             : undefined,
@@ -809,7 +841,7 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.lumina,.json"
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
@@ -1472,6 +1504,7 @@ export default function App() {
                       errorMsg={convError}
                       pendingOpId={convPendingOpId}
                       onSubmitCommand={async (cmd) => {
+                        setGuided(null);
                         if (!activeLayer?.canvas) {
                           setConvError('Select a raster image layer first.');
                           return;
@@ -1501,6 +1534,21 @@ export default function App() {
                           previousConversationalOps: prevConvOps,
                         });
 
+                        if (plan.guidedTargets) {
+                          srSegAbortRef.current?.abort();
+                          setGuided({ names: plan.guidedTargets, first: null });
+                          setAiSubTab('smart-remove');
+                          setActiveTool('smart-remove');
+                          setSelectionMode('replace');
+                          setSrShowMaskOverlay(true);
+                          setSrOriginalAiMask(null);
+                          setSrConfidence(null);
+                          setSrError(null);
+                          setSrStage('idle');
+                          updateActiveDoc(d => ({ ...d, selection: null }));
+                          setConvStage('idle');
+                          return;
+                        }
                         // Keep removal commands grounded in the editor's active selection.
                         const usesSelectionForRemoval = plan.operations.some(
                           (op) => op.isRemoval && op.region.type === 'global' && op.region.target === 'current_selection'
@@ -1581,8 +1629,12 @@ export default function App() {
                               const applyParamEdit = (
                                 adj: Partial<BasicAdjustments>,
                                 effects?: typeof conv.effects,
-                                lighting?: typeof conv.lighting
+                                lighting?: typeof conv.lighting,
+                                subOperationId?: string
                               ) => {
+                                if (ref.targetSubOperationId && subOperationId !== ref.targetSubOperationId) {
+                                  return { nextAdj: adj, nextEffects: effects, nextLighting: lighting };
+                                }
                                 const nextAdj = { ...adj };
                                 const nextEffects = effects ? { ...effects } : undefined;
                                 let nextLighting = lighting ? { ...lighting } : undefined;
@@ -1599,7 +1651,8 @@ export default function App() {
                                   }
                                 } else if (ref.kind === 'update_sub_region_param' && ref.paramKey && ref.delta) {
                                   const k = ref.paramKey as keyof BasicAdjustments;
-                                  nextAdj[k] = Number((((nextAdj[k] as number) ?? 0) + ref.delta).toFixed(2));
+                                  const value = Number(((nextAdj[k] ?? 0) + ref.delta).toFixed(2));
+                                  nextAdj[k] = k === 'temperature' ? Math.max(-100, Math.min(100, value)) : value;
                                 }
                                 return { nextAdj, nextEffects, nextLighting };
                               };
@@ -1625,7 +1678,8 @@ export default function App() {
                                 const { nextAdj, nextEffects, nextLighting } = applyParamEdit(
                                   sub.adjustments,
                                   sub.effects,
-                                  sub.lighting
+                                  sub.lighting,
+                                  sub.id
                                 );
                                 return { ...sub, adjustments: nextAdj, effects: nextEffects, lighting: nextLighting };
                               });
@@ -1633,7 +1687,8 @@ export default function App() {
                               const { nextAdj, nextEffects, nextLighting } = applyParamEdit(
                                 conv.adjustments,
                                 conv.effects,
-                                conv.lighting
+                                conv.lighting,
+                                conv.subOperations?.[0]?.id
                               );
                               const nextOpMask =
                                 ref.kind === 'exclude_region' && exclMask
@@ -2000,6 +2055,38 @@ export default function App() {
                     />
                   ) : (
                     <SmartRemovePanel
+                guidedControls={guided && (
+                  <div>
+                    <p>Select and refine the mask for <strong>{guided.names[guided.first ? 1 : 0]}</strong>.</p>
+                    <button disabled={!activeDoc.selection?.active || srSegmenting} onClick={() => {
+                      const selected = activeDoc.selection;
+                      if (!selected?.active) return;
+                      if (!guided.first) {
+                        setGuided({ ...guided, first: { ...selected, mask: selected.mask.slice() } });
+                        updateActiveDoc(d => ({ ...d, selection: null }));
+                        setSrOriginalAiMask(null);
+                        setSrConfidence(null);
+                        setActiveTool('smart-remove');
+                        setSelectionMode('replace');
+                      } else {
+                        const selection = combineSelections(guided.first, selected.mask, activeDoc.width, activeDoc.height, 'add');
+                        updateActiveDoc(d => ({ ...d, selection }), 'Review combined removal mask');
+                        setSrOriginalAiMask(selection?.mask.slice() ?? null);
+                        setSrMethod(`Guided selection: ${guided.names.join(' + ')}`);
+                        setSrStage('selection_ready');
+                        setGuided(null);
+                      }
+                    }}>{guided.first ? 'Review combined mask' : 'Confirm first mask'}</button>
+                    <button onClick={() => {
+                      srSegAbortRef.current?.abort();
+                      setSrSegmenting(false);
+                      setGuided(null);
+                      setSrStage('idle');
+                      setSrOriginalAiMask(null);
+                      updateActiveDoc(d => ({ ...d, selection: null }));
+                    }}>Cancel guided removal</button>
+                  </div>
+                )}
                 doc={activeDoc}
                 activeTool={activeTool}
                 brush={brush}
@@ -2323,6 +2410,16 @@ export default function App() {
         <ProjectsModal
           projects={savedProjects}
           onClose={() => setShowProjectsModal(false)}
+          onEndSession={async () => {
+            try {
+              const result = await fetch('/api/session', { method: 'DELETE' });
+              if (!result.ok) throw new Error();
+              setTabs(prev => prev.map(tab => ({ ...tab, projectId: undefined })));
+              setSavedProjects([]);
+              setShowProjectsModal(false);
+              setAutosaveStatus('Session ended');
+            } catch { setAutosaveStatus('Could not end session'); }
+          }}
           onLoad={handleLoadProject}
           onDelete={handleDeleteProject}
         />

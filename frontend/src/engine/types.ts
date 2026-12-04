@@ -211,6 +211,7 @@ export type SemanticTarget =
 export type GlobalTarget = 'entire_image' | 'current_layer' | 'current_selection';
 
 export type RegionSpec =
+  | { type: 'tonal'; target: 'shadows' | 'highlights' }
   | { type: 'global'; target: GlobalTarget }
   | { type: 'spatial'; target: SpatialTarget }
   | { type: 'semantic'; target: SemanticTarget }

@@ -14,11 +14,8 @@ services:
     build: ./backend
     ports:
       - "4000:4000"
-    volumes:
-      - ./backend/storage:/app/storage
     environment:
       - PORT=4000
-      - STORAGE_DIR=/app/storage
       - AI_SERVICE_URL=http://ai-service:8000
     depends_on:
       - ai-service

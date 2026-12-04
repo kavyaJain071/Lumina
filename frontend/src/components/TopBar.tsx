@@ -145,10 +145,10 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
           <button style={btnStyle} onClick={props.onNewDoc} title="New Canvas (Ctrl+N)">
             <FilePlus size={13} /> New
           </button>
-          <button className="lumina-primary-action" style={btnStyle} onClick={props.onOpenImage} title="Open Image File">
-            <FolderOpen size={13} /> Open Image
+          <button className="lumina-primary-action" style={btnStyle} onClick={props.onOpenImage} title="Open Image or Lumina Project">
+            <FolderOpen size={13} /> Open File
           </button>
-          <button style={btnStyle} onClick={props.onOpenProjects} title="Open Saved Project from Backend">
+          <button style={btnStyle} onClick={props.onOpenProjects} title="Open Session Projects">
             Projects
           </button>
           <button style={btnStyle} onClick={props.onSaveProject} disabled={!doc} title="Save Project (Ctrl+S)">

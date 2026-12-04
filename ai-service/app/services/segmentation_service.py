@@ -1,5 +1,6 @@
 from collections import OrderedDict
 import time
+from threading import Lock
 import numpy as np
 import torch
 from PIL import Image
@@ -13,6 +14,7 @@ class SegmentationService:
 
     def __init__(self) -> None:
         self._embedding_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
+        self._cache_lock = Lock()
 
     def _get_embeddings(self, img_rgb: Image.Image, cache_key: str) -> tuple[torch.Tensor, dict]:
         sam_model, processor = model_manager.get_sam()
@@ -20,9 +22,12 @@ class SegmentationService:
         original_sizes = inputs["original_sizes"]
         reshaped_input_sizes = inputs["reshaped_input_sizes"]
 
-        if cache_key in self._embedding_cache:
-            self._embedding_cache.move_to_end(cache_key)
-            return self._embedding_cache[cache_key], {
+        with self._cache_lock:
+            cached = self._embedding_cache.get(cache_key)
+            if cached is not None:
+                self._embedding_cache.move_to_end(cache_key)
+        if cached is not None:
+            return cached, {
                 "original_sizes": original_sizes,
                 "reshaped_input_sizes": reshaped_input_sizes,
                 "cacheHit": True,
@@ -32,9 +37,10 @@ class SegmentationService:
         with torch.no_grad():
             image_embeddings = sam_model.get_image_embeddings(pixel_values)
 
-        self._embedding_cache[cache_key] = image_embeddings
-        if len(self._embedding_cache) > EMBEDDING_CACHE_SIZE:
-            self._embedding_cache.popitem(last=False)
+        with self._cache_lock:
+            self._embedding_cache[cache_key] = image_embeddings
+            if len(self._embedding_cache) > EMBEDDING_CACHE_SIZE:
+                self._embedding_cache.popitem(last=False)
 
         return image_embeddings, {
             "original_sizes": original_sizes,

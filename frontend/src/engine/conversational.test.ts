@@ -29,15 +29,20 @@ describe('Scoped Relight', () => {
     });
   });
 
-  it('intersects sky and left half for the scoped brightening command', () => {
-    const plan = planConversationalOperations('Brighten only the left half of the sky.');
+  it.each(['left', 'right'] as const)('defaults to +0.6 EV for the %s half of the sky', (side) => {
+    const plan = planConversationalOperations(`Brighten only the ${side} half of the sky.`);
     expect(plan.operations[0].region).toEqual({
       type: 'combined',
       op: 'intersect',
       left: { type: 'semantic', target: 'sky' },
-      right: { type: 'spatial', target: 'left_half' },
+      right: { type: 'spatial', target: `${side}_half` },
     });
-    expect(plan.operations[0].parameters.exposure).toBeGreaterThan(0);
+    expect(plan.operations[0].parameters.exposure).toBe(0.6);
+  });
+
+  it('preserves other brightening defaults and explicit magnitudes', () => {
+    expect(parseConversationalCommand('Brighten the sky').parameters.exposure).toBe(0.45);
+    expect(parseConversationalCommand('Brighten the left half of the sky slightly').parameters.exposure).toBe(0.25);
   });
 
   it.each([
@@ -117,6 +122,23 @@ describe('Phase 4: Intent Parser', () => {
     expect(cin.action).toBe('preset');
     expect(cin.presetName).toBe('Cinematic');
     expect(cin.effects?.vignette).toBeLessThan(0);
+  });
+
+  it.each([
+    ['Give it a blue-hour look', 'Give it a blue hour look'],
+    ['Apply BLUE–HOUR to the left half', 'Apply Blue Hour to the left half'],
+    ['Make it look like mornng light', 'Make it look like morning light'],
+    ['Apply mornng light, but keep the sky unchanged', 'Apply morning light, but keep the sky unchanged'],
+  ])('plans the same preset and scope for "%s"', (variant, canonical) => {
+    const expected = planConversationalOperations(canonical);
+    const actual = planConversationalOperations(variant);
+    expect(expected.action).toBe('plan');
+    expect(actual.operations).toEqual(expected.operations);
+    expect(actual.rawCommand).toBe(variant);
+  });
+
+  it.each(['Good mornng', 'Give it a blue-hourglass look'])('does not infer a preset for "%s"', (command) => {
+    expect(parseConversationalCommand(command).action).toBe('clarify');
   });
 
   it('parses directional lighting ("Add soft light coming from the upper left")', () => {

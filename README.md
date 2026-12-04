@@ -30,3 +30,11 @@ npm run dev
 ```bash
 docker compose up --build
 ```
+
+## Project files and demo sessions
+
+**Save** downloads a portable `.lumina` file containing the layers and accepted Edit Cards. **Open File** restores it. Legacy project JSON files from a local `backend/storage/projects` directory can also be opened this way.
+
+**Projects** lists copies for the current browser session. Projects and uploads are held in backend memory and cleared by **End session and clear copies**, after 30 minutes of inactivity, or when the backend restarts. An open editor tab keeps its local document. The demo uses a single backend process.
+
+For a command such as “Remove the cables and the sign”, select and refine the first object's mask, confirm it, then select the second object. Review the combined mask before clicking **Remove Selected Object**. Undo restores the previous image.

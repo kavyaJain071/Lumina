@@ -238,6 +238,7 @@ function detectMagnitude(text: string): number {
 }
 
 export function formatRegionLabel(region: RegionSpec): string {
+  if (region.type === 'tonal') return region.target === 'shadows' ? 'Shadows' : 'Highlights';
   if (region.type === 'global') {
     if (region.target === 'current_selection') return 'Current Selection';
     if (region.target === 'current_layer') return 'Current Layer';
@@ -358,6 +359,7 @@ function parseLightDirection(text: string): LightDirection {
 
 function isRelativeRefinement(text: string): boolean {
   return (
+    /^a bit\s+(?:warmer|cooler)[.!?]*$/.test(text) ||
     /\b(previous|last|that|earlier)\s+(edit|adjustment|lighting|effect|preset)\b/.test(text) ||
     /^(a little|slightly|more|less|make it|reduce|increase|softer|stronger|warmer|cooler|brighter|darker)\b/.test(
       text.trim()
@@ -379,7 +381,9 @@ export function parseConversationalCommand(
   } = {}
 ): ParsedConversationalIntent {
   const trimmed = rawCommand.trim();
-  const text = trimmed.toLowerCase();
+  const text = trimmed.toLowerCase()
+    .replace(/\bblue(?:\s|[-\u2010-\u2014])+hour\b/g, 'blue hour')
+    .replace(/\bmornng(?=\s+light\b)/g, 'morning');
   const prevOps = options.previousConversationalOps ?? [];
   const latestOp = prevOps.length > 0 ? prevOps[prevOps.length - 1] : undefined;
 
@@ -586,7 +590,11 @@ export function parseConversationalCommand(
 
   // Exposure / Brightness (synonyms: lift the lighting, illumination, too dark, washed out)
   if (/\b(brighten|brighter|lighter|lighten|lift exposure|increase exposure|more light|lift the lighting|increase.*illumination|brighter appearance|too dark|underexposed)\b/.test(text)) {
-    parameters.exposure = Number((0.45 * mag).toFixed(2));
+    const targetsHalfOfSky =
+      region.type === 'combined' && region.op === 'intersect' &&
+      region.left.type === 'semantic' && region.left.target === 'sky' &&
+      region.right.type === 'spatial' && (region.right.target === 'left_half' || region.right.target === 'right_half');
+    parameters.exposure = targetsHalfOfSky && mag === 1 ? 0.6 : Number((0.45 * mag).toFixed(2));
     ops.push(`Exposure +${parameters.exposure} EV`);
   } else if (/\b(darken|darker|dim|reduce exposure|decrease exposure|less light|overexposed)\b/.test(text)) {
     parameters.exposure = Number((-0.45 * mag).toFixed(2));

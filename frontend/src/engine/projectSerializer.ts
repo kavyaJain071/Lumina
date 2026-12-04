@@ -110,7 +110,7 @@ export function serializeDocument(doc: DocumentTab): SerializedDocument {
       conversational: op.conversational
         ? {
             ...op.conversational,
-            subOperations: op.conversational.subOperations?.map((s) => ({
+            subOperations: op.conversational.subOperations?.map(({ maskData, ...s }) => ({
               ...s,
               maskDataUrl: s.maskPreviewUrl,
             })),
@@ -154,32 +154,46 @@ function loadImageFromUrl(url: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.onload = () => resolve(img);
     img.onerror = reject;
+    if (!/^data:image\/(?:png|jpeg|webp);base64,/i.test(url)) {
+      reject(new Error('Project images must be embedded raster images'));
+      return;
+    }
     img.src = url;
   });
 }
 
 async function dataUrlToMaskBytes(url: string, width: number, height: number): Promise<Uint8Array> {
   if (!url) return new Uint8Array(width * height);
-  try {
-    const img = await loadImageFromUrl(url);
-    const c = document.createElement('canvas');
-    c.width = width;
-    c.height = height;
-    const ctx = c.getContext('2d')!;
-    ctx.drawImage(img, 0, 0, width, height);
-    const d = ctx.getImageData(0, 0, width, height).data;
-    const out = new Uint8Array(width * height);
-    for (let i = 0, p = 0; i < out.length; i++, p += 4) out[i] = d[p];
-    return out;
-  } catch {
-    return new Uint8Array(width * height);
-  }
+  const img = await loadImageFromUrl(url);
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d')!;
+  ctx.drawImage(img, 0, 0, width, height);
+  const d = ctx.getImageData(0, 0, width, height).data;
+  const out = new Uint8Array(width * height);
+  for (let i = 0, p = 0; i < out.length; i++, p += 4) out[i] = d[p];
+  return out;
 }
 
 export async function deserializeDocument(
   serialized: SerializedDocument,
   projectId?: string
 ): Promise<DocumentTab> {
+  const validSize = (w: number, h: number) => Number.isSafeInteger(w) && Number.isSafeInteger(h) && w > 0 && h > 0 && w * h <= 32_000_000;
+  if (!serialized || typeof serialized.name !== 'string' || !validSize(serialized.width, serialized.height) || !Array.isArray(serialized.layers)) throw new Error('Invalid project');
+  const parents = new Map(serialized.layers.map(layer => [layer.id, layer.parentId]));
+  if (parents.size !== serialized.layers.length) throw new Error('Duplicate layer identifier');
+  for (const layer of serialized.layers) {
+    if (!validSize(layer.width, layer.height)) throw new Error('Invalid layer dimensions');
+    const seen = new Set<string>([layer.id]);
+    let parent = layer.parentId;
+    while (parent) {
+      if (seen.has(parent)) throw new Error('Invalid layer hierarchy');
+      seen.add(parent);
+      parent = parents.get(parent) ?? null;
+    }
+  }
   const layers: Layer[] = [];
 
   for (const sl of serialized.layers) {
@@ -249,6 +263,7 @@ export async function deserializeDocument(
       ? await Promise.all(
           sop.conversational.subOperations.map(async (sub) => ({
             ...sub,
+            maskPreviewUrl: sub.maskDataUrl,
             maskData: await dataUrlToMaskBytes(sub.maskDataUrl, serialized.width, serialized.height),
           }))
         )
@@ -325,11 +340,12 @@ export function exportDocumentAsImage(
   out.width = cleanDoc.width;
   out.height = cleanDoc.height;
   const ctx = out.getContext('2d')!;
+  compositeDocument(cleanDoc, ctx);
   if (format === 'image/jpeg') {
+    ctx.globalCompositeOperation = 'destination-over';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, out.width, out.height);
   }
-  compositeDocument(cleanDoc, ctx);
 
   const ext = format === 'image/png' ? 'png' : format === 'image/jpeg' ? 'jpg' : 'webp';
   const link = document.createElement('a');

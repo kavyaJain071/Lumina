@@ -34,7 +34,7 @@ export function runCpuPatchDiffusion(
   const out = new Uint8Array(rgba);
   const temp = new Uint8Array(rgba);
 
-  let rngState = (seed || 1) >>> 0;
+  let rngState = seed >>> 0;
   const rand = () => {
     rngState = (rngState * 1664525 + 1013904223) >>> 0;
     return rngState / 4294967296;
@@ -134,7 +134,7 @@ export async function processInpaintRequest(req: InpaintRequest): Promise<Inpain
   const variants: InpaintVariantResult[] = [];
 
   for (let i = 0; i < count; i++) {
-    const vSeed = (req.seed || 100) + i * 7919;
+    const vSeed = req.seed + i * 7919;
     const patched = runCpuPatchDiffusion(rgba, mask, req.width, req.height, iterations, vSeed);
     variants.push({
       seed: vSeed,

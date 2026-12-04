@@ -344,7 +344,7 @@ export function localInpaintRegion(
   const temp = new Uint8ClampedArray(cropData);
 
   // Seeded PRNG for subtle variant texture differences
-  let rngState = (seed || 1) >>> 0;
+  let rngState = seed >>> 0;
   const rand = () => {
     rngState = (rngState * 1664525 + 1013904223) >>> 0;
     return rngState / 4294967296;

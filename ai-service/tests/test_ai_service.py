@@ -1,11 +1,49 @@
 import base64
+import asyncio
+from threading import Event
 import io
+import pytest
 import numpy as np
 from PIL import Image, ImageDraw
 from fastapi.testclient import TestClient
 from app.main import app
 from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
+from app.services.preprocessing import decode_base64_image, decode_base64_mask, hash_image
+from app import main
+
+
+def test_timeout_keeps_worker_capacity_until_thread_finishes(monkeypatch):
+    async def check():
+        semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(main, "_semaphore", semaphore)
+        monkeypatch.setattr(main, "INFERENCE_TIMEOUT_SEC", 0.05)
+        release = Event()
+        try:
+            with pytest.raises(asyncio.TimeoutError):
+                await main.run_inference(release.wait, 2)
+            assert semaphore.locked()
+        finally:
+            release.set()
+        await asyncio.wait_for(semaphore.acquire(), timeout=1)
+    asyncio.run(check())
+
+
+def test_image_shape_is_part_of_embedding_identity():
+    assert hash_image(Image.new("RGB", (4, 2))) != hash_image(Image.new("RGB", (2, 4)))
+
+
+def test_encoded_dimensions_checked_before_conversion(monkeypatch):
+    image = _img_to_b64(Image.new("RGB", (8, 4)))
+    monkeypatch.setattr("app.services.preprocessing.MAX_IMAGE_DIM", 4)
+    def unexpected_conversion(*args):
+        pytest.fail("oversized input reached pixel conversion")
+    monkeypatch.setattr(Image.Image, "convert", unexpected_conversion)
+    with pytest.raises(ValueError, match="dimensions"):
+        decode_base64_image(image)
+    # Even when the encoded byte count happens to match the raw-mask length.
+    with pytest.raises(ValueError, match="Mask size"):
+        decode_base64_mask(image, len(base64.b64decode(image)), 1)
 
 client = TestClient(app)
 
@@ -38,6 +76,10 @@ def test_health_and_validation():
 
     bad_seg = client.post("/segment", json={"imageBase64": _img_to_b64(Image.new("RGB", (32, 32)))})
     assert bad_seg.status_code == 400
+    image = _img_to_b64(Image.new("RGB", (8, 8)))
+    for prompt in [{"points": [[1]]}, {"points": [[2, 2]], "labels": []}, {"box": [3, 3, 1, 1]}]:
+        assert client.post("/segment", json={"imageBase64": image, **prompt}).status_code == 400
+    assert client.post("/inpaint", json={"imageBase64": image, "maskBase64": image, "feather": -1}).status_code == 422
 
 
 def test_real_sam_segmentation_point_box_and_cache():
