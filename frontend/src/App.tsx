@@ -17,7 +17,7 @@ import {
   getLayerStateSignature,
   getWorkingLayerCanvas,
 } from './engine/compositor';
-import { applyHistoryIndex, createSnapshot, pushHistory } from './engine/history';
+import { applyHistoryIndex, createSnapshot, pushHistory, replaceAiOperation } from './engine/history';
 import { createLayerMask, cropLayerMask, invertMaskCanvas } from './engine/masking';
 import {
   deserializeDocument,
@@ -199,9 +199,15 @@ export default function App() {
   // Smart Remove AI workflow state
   const [aiSubTab, setAiSubTab] = useState<'conversational' | 'smart-remove'>('conversational');
   const [inpaintMode, setInpaintMode] = useState<InpaintMode>('balanced');
-  const [srDilation, setSrDilation] = useState(6);
-  const [srFeather, setSrFeather] = useState(4);
-  const [srIncludeShadow, setSrIncludeShadow] = useState(false);
+  const [srMaskParameters, setSrMaskParameters] = useState<AiEditOperation['parameters']>({
+    dilation: 6, feather: 4, includeShadow: false,
+  });
+  const [srRefinement, setSrRefinement] = useState<{
+    docId: string;
+    operationId: string;
+    parameters: AiEditOperation['parameters'];
+    mode: AiEditOperation['processingMode'];
+  } | null>(null);
   const [srVariantCount, setSrVariantCount] = useState(3);
   const [srConfidence, setSrConfidence] = useState<number | null>(null);
   const [srMethod, setSrMethod] = useState('Manual / Selection Mask');
@@ -238,6 +244,17 @@ export default function App() {
     setSrSegmenting(false);
   }, [activeTabId, activeDoc?.activeLayerId, activeDoc?.width, activeDoc?.height]);
 
+  const activeSrRefinement = srRefinement?.docId === activeDoc?.id ? srRefinement : null;
+  const srPanelParameters = activeSrRefinement?.parameters ?? srMaskParameters;
+  const srPanelMode = activeSrRefinement?.mode ?? inpaintMode;
+  const updateSrPanelParameters = (patch: Partial<AiEditOperation['parameters']>) => {
+    if (activeSrRefinement) {
+      setSrRefinement((current) => current && { ...current, parameters: { ...current.parameters, ...patch } });
+    } else {
+      setSrMaskParameters((current) => ({ ...current, ...patch }));
+    }
+  };
+
   // Reset transient per-view state when switching document tabs
   useEffect(() => {
     setPendingCrop(null);
@@ -245,6 +262,7 @@ export default function App() {
     setConvError(null);
     setConvClarification(null);
     setSrOriginalAiMask(null);
+    setSrRefinement(null);
   }, [activeTabId]);
 
   // Keep brush color synced with foregroundColor
@@ -443,6 +461,7 @@ export default function App() {
       const k = e.key.toLowerCase();
       if (e.key === 'Escape') {
         setActiveTool('none');
+        setSrRefinement(null);
         if (activeDoc?.selection) {
           updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect');
         }
@@ -558,6 +577,11 @@ export default function App() {
           };
           layer.thumbnailUrl = generateLayerThumbnail(layer);
 
+          const viewport = document.querySelector<HTMLElement>('[data-testid="canvas-viewport"]');
+          const fitZoom = viewport?.clientWidth && viewport.clientHeight
+            ? fitToScreenViewport(img.width, img.height, viewport.clientWidth, viewport.clientHeight).zoom
+            : 1;
+
           // Always open images as a new document tab with correct dimensions
           const newDoc: DocumentTab = {
             id: crypto.randomUUID(),
@@ -569,7 +593,7 @@ export default function App() {
             selection: null,
             history: [],
             historyIndex: -1,
-            zoom: Math.min(1, 700 / Math.max(img.width, img.height)),
+            zoom: Math.min(1, fitZoom, 700 / Math.max(img.width, img.height)),
             panX: 0,
             panY: 0,
             showGrid: false,
@@ -877,9 +901,10 @@ export default function App() {
           activeDoc &&
           updateActiveDoc((d) => ({ ...d, selection: selectAllMask(d.width, d.height) }), 'Select All')
         }
-        onDeselect={() =>
-          activeDoc && updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect')
-        }
+        onDeselect={() => {
+          setSrRefinement(null);
+          if (activeDoc) updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect');
+        }}
         onInvertSelection={() =>
           activeDoc?.selection &&
           updateActiveDoc(
@@ -919,6 +944,7 @@ export default function App() {
 
       {/* Document Tabs Bar */}
       <div
+        className="lumina-document-tabs"
         style={{
           height: 28,
           backgroundColor: '#18181b',
@@ -1746,9 +1772,7 @@ export default function App() {
                               layerId: targetLayerId,
                               selection: remSel,
                               mode: inpaintMode,
-                              dilation: srDilation,
-                              feather: srFeather,
-                              includeShadow: srIncludeShadow,
+                              ...srMaskParameters,
                               variantCount: srVariantCount,
                               segmentationMethod: resolvedRem.method,
                               signal: ctrl.signal,
@@ -2069,10 +2093,9 @@ export default function App() {
                 showMaskOverlay={srShowMaskOverlay}
                 hasOriginalAiMask={Boolean(srOriginalAiMask)}
                 smartRemoveStage={srStage}
-                inpaintMode={inpaintMode}
-                dilation={srDilation}
-                feather={srFeather}
-                includeShadow={srIncludeShadow}
+                inpaintMode={srPanelMode}
+                {...srPanelParameters}
+                isRefiningEdit={Boolean(activeSrRefinement)}
                 variantCount={srVariantCount}
                 segmentationConfidence={srConfidence}
                 segmentationMethod={srMethod}
@@ -2101,10 +2124,13 @@ export default function App() {
                   updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Reset Selection to AI Mask');
                 }}
                 onRetryLastAction={() => setSrError(null)}
-                onChangeMode={setInpaintMode}
-                onChangeDilation={setSrDilation}
-                onChangeFeather={setSrFeather}
-                onChangeIncludeShadow={setSrIncludeShadow}
+                onChangeMode={(mode) => {
+                  if (activeSrRefinement) setSrRefinement((current) => current && { ...current, mode });
+                  else setInpaintMode(mode);
+                }}
+                onChangeDilation={(dilation) => updateSrPanelParameters({ dilation })}
+                onChangeFeather={(feather) => updateSrPanelParameters({ feather })}
+                onChangeIncludeShadow={(includeShadow) => updateSrPanelParameters({ includeShadow })}
                 onChangeVariantCount={setSrVariantCount}
                 onMorphSelection={(delta) => {
                   if (!activeDoc.selection?.active) return;
@@ -2147,14 +2173,25 @@ export default function App() {
                   );
                 }}
                 onClearSelection={() => {
-                  if (!activeDoc.selection?.active) return;
+                  if (!activeDoc.selection?.active && !activeSrRefinement) return;
                   setSrConfidence(null);
                   setSrOriginalAiMask(null);
+                  setSrRefinement(null);
                   setSrStage('idle');
                   updateActiveDoc((d) => ({ ...d, selection: null }), 'Deselect');
                 }}
                 onRunRemove={async () => {
                   if (!activeDoc.selection?.active || !activeLayer?.canvas) return;
+                  const selection = activeDoc.selection;
+                  const operations = activeDoc.aiOperations ?? [];
+                  const editIndex = activeSrRefinement
+                    ? operations.findIndex((op) => op.id === activeSrRefinement.operationId)
+                    : -1;
+                  const edit = operations[editIndex];
+                  if (activeSrRefinement && edit?.targetLayerId !== activeLayer.id) {
+                    setSrError('Reopen the edit mask or clear the selection to start a new removal.');
+                    return;
+                  }
                   setSrError(null);
                   setSrProcessing(true);
                   setSrStage('removing_object');
@@ -2163,35 +2200,49 @@ export default function App() {
                   const ctrl = new AbortController();
                   srAbortRef.current = ctrl;
                   try {
-                    const workingCanvas = getWorkingLayerCanvas(activeDoc, activeLayer);
+                    // An update must reconstruct from the layer as it was before this card.
+                    const source = edit ? { ...activeDoc, aiOperations: operations.slice(0, editIndex) } : activeDoc;
+                    const workingCanvas = getWorkingLayerCanvas(source, activeLayer);
                     const op = await runSmartRemovePipeline({
                       layerCanvas: workingCanvas,
                       layerId: activeLayer.id,
-                      selection: activeDoc.selection,
-                      mode: inpaintMode,
-                      dilation: srDilation,
-                      feather: srFeather,
-                      includeShadow: srIncludeShadow,
+                      selection,
+                      mode: srPanelMode,
+                      ...srPanelParameters,
                       variantCount: srVariantCount,
                       segmentationMethod: srMethod,
                       confidence: srConfidence ?? undefined,
+                      prompt: edit?.prompt,
                       signal: ctrl.signal,
                       onProgress: (pct, stage) => {
                         setSrProgressPct(pct);
                         setSrProgressStage(stage);
                       },
                     });
+                    ctrl.signal.throwIfAborted();
                     setSrConfidence(null);
                     setSrOriginalAiMask(null);
                     setSrStage('completed');
-                    updateActiveDoc(
-                      (d) => ({
-                        ...d,
-                        aiOperations: [...(d.aiOperations ?? []), op],
-                        selection: null,
-                      }),
-                      'Smart Remove'
-                    );
+                    if (edit) {
+                      setTabs((current) => current.map((doc) => {
+                        if (doc.id !== activeDoc.id || doc.aiOperations !== operations ||
+                            doc.layers !== activeDoc.layers || doc.selection !== selection) return doc;
+                        return pushHistory({
+                          ...replaceAiOperation(doc, edit.id, op),
+                          selection: null,
+                        }, 'Update Smart Remove');
+                      }));
+                      setSrRefinement((current) => current?.docId === activeDoc.id && current.operationId === edit.id ? null : current);
+                    } else {
+                      updateActiveDoc(
+                        (d) => ({
+                          ...d,
+                          aiOperations: [...(d.aiOperations ?? []), op],
+                          selection: null,
+                        }),
+                        'Smart Remove'
+                      );
+                    }
                   } catch (err) {
                     if (err instanceof DOMException && err.name === 'AbortError') {
                       setSrStage('cancelled');
@@ -2284,7 +2335,7 @@ export default function App() {
                 }}
                 onRefineMaskFromOp={(opId) => {
                   const op = activeDoc.aiOperations?.find((o) => o.id === opId);
-                  if (!op) return;
+                  if (!op || !activeDoc.layers.some((layer) => layer.id === op.targetLayerId)) return;
                   const sel = combineSelections(
                     null,
                     op.maskData,
@@ -2293,7 +2344,23 @@ export default function App() {
                     'replace'
                   );
                   if (sel) {
-                    updateActiveDoc((d) => ({ ...d, selection: sel }), 'Load AI Mask for Refinement');
+                    setActiveTool('smart-remove');
+                    setSrShowMaskOverlay(true);
+                    setSrOriginalAiMask(new Uint8Array(op.maskData));
+                    setSrRefinement({
+                      docId: activeDoc.id,
+                      operationId: op.id,
+                      parameters: { dilation: 0, feather: 0, includeShadow: false },
+                      mode: op.processingMode,
+                    });
+                    setSrMethod('Edit Card Mask');
+                    setSrConfidence(op.confidence ?? null);
+                    setSrStage('selection_ready');
+                    setSrError(null);
+                    updateActiveDoc(
+                      (d) => ({ ...d, activeLayerId: op.targetLayerId, selection: sel }),
+                      'Load AI Mask for Refinement'
+                    );
                   }
                 }}
                 onDeleteOperation={(opId) =>

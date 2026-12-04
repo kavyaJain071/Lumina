@@ -145,7 +145,7 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
           <button style={btnStyle} onClick={props.onNewDoc} title="New Canvas (Ctrl+N)">
             <FilePlus size={13} /> New
           </button>
-          <button style={btnStyle} onClick={props.onOpenImage} title="Open Image or Lumina Project">
+          <button className="lumina-primary-action" style={btnStyle} onClick={props.onOpenImage} title="Open Image or Lumina Project">
             <FolderOpen size={13} /> Open File
           </button>
           <button style={btnStyle} onClick={props.onOpenProjects} title="Open Session Projects">
@@ -155,7 +155,7 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
             <Save size={13} /> Save
           </button>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-            <button style={btnStyle} onClick={() => props.onExport('image/png')} disabled={!doc} title="Export PNG">
+            <button className="lumina-primary-action" style={btnStyle} onClick={() => props.onExport('image/png')} disabled={!doc} title="Export PNG">
               <Download size={13} /> PNG
             </button>
             <button style={btnStyle} onClick={() => props.onExport('image/jpeg')} disabled={!doc} title="Export JPEG">
@@ -270,6 +270,7 @@ export const TopBar: React.FC<TopBarProps> = (props) => {
 
       {/* Contextual Tool Options Bar */}
       <div
+        className="lumina-tool-options"
         style={{
           height: 32,
           display: 'flex',

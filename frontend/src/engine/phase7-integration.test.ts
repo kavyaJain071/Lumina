@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getLayerStateSignature } from './compositor';
 import { getEffectiveMaskAlpha } from './masking';
-import { applyHistoryIndex, createSnapshot, pushHistory } from './history';
+import { applyHistoryIndex, createSnapshot, pushHistory, replaceAiOperation } from './history';
 import { planConversationalOperations } from './operationPlanner';
 import { buildAiDisclosureReport, serializeDocument } from './projectSerializer';
 import { resolveRegionToMask } from './regionResolver';
@@ -20,6 +20,23 @@ function makeMockCanvas(width = 100, height = 100): HTMLCanvasElement {
     getContext: () => ctx,
   } as unknown as HTMLCanvasElement;
 }
+
+it('replaces a Smart Remove result without changing its identity, position, or enabled state', () => {
+  const earlier = { ...makeSmartRemoveOp(), id: 'earlier' };
+  const target = { ...makeSmartRemoveOp(), id: 'target', enabled: false, createdAt: 10 };
+  const later = { ...makeSmartRemoveOp(), id: 'later' };
+  const result = { ...makeSmartRemoveOp(), id: 'new-result', maskAreaPercent: 7, createdAt: 20 };
+  withMockDocument(() => {
+    const doc = pushHistory(makeTestDoc([earlier, target, later]), 'Before update');
+    const updated = pushHistory(replaceAiOperation(doc, target.id, result), 'Update Smart Remove');
+    expect(updated.aiOperations?.[0]).toBe(earlier);
+    expect(updated.aiOperations?.[1]).toMatchObject({ id: target.id, enabled: false, createdAt: 10, maskAreaPercent: 7 });
+    expect(updated.aiOperations?.[2]).toBe(later);
+    expect(applyHistoryIndex(updated, 0).aiOperations?.[1].maskAreaPercent).toBe(target.maskAreaPercent);
+    expect(applyHistoryIndex(updated, 1).aiOperations?.[1].maskAreaPercent).toBe(7);
+    expect(replaceAiOperation(doc, 'missing', result)).toBe(doc);
+  });
+});
 
 function withMockDocument<T>(fn: () => T): T {
   const origDoc = (globalThis as { document?: unknown }).document;
