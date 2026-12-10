@@ -33,9 +33,33 @@ import {
   runSmartRemovePipeline,
   validateMaskForInpaint,
 } from './engine/smartRemove';
+import { executeAiEditorCommands, planAiEditorActions } from './engine/aiActionPlanner';
+import {
+  alignLayerInDoc,
+  createTextLayerInDoc,
+  flipDocumentInDoc,
+  resetLayerTransformInDoc,
+  resizeDocumentInDoc,
+  rotateDocumentInDoc,
+  transformLayerInDoc,
+  updateTextLayerInDoc,
+} from './engine/editorActions';
 import { planConversationalOperations } from './engine/operationPlanner';
 import { combineRegionMasks, resolveRegionToMask } from './engine/regionResolver';
-import { fetchSlmStatus, SlmStatus, tryParseWithSlm } from './engine/slmClient';
+import {
+  fetchProvidersStatus,
+  fetchSlmStatus,
+  ProviderStatusResponse,
+  setAiProviderMode,
+  SlmStatus,
+  tryParseWithSlm,
+} from './engine/slmClient';
+import {
+  answerVisualQuestion,
+  getOrAnalyzeVisualContext,
+  isVisualQuestion,
+  VisualContext,
+} from './engine/visualContext';
 import {
   actualSizeViewport,
   fitToScreenViewport,
@@ -191,6 +215,11 @@ export default function App() {
 
   const [rightTab, setRightTab] = useState<'layers' | 'adjustments' | 'ai' | 'history' | 'color'>('layers');
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showResizeModal, setShowResizeModal] = useState(false);
+  const [resizeWidth, setResizeWidth] = useState(1280);
+  const [resizeHeight, setResizeHeight] = useState(720);
+  const [resizeKeepAspect, setResizeKeepAspect] = useState(true);
+  const [maintainAspectRatio, setMaintainAspectRatio] = useState(true);
   const [showProjectsModal, setShowProjectsModal] = useState(false);
   const [savedProjects, setSavedProjects] = useState<ProjectSummaryItem[]>([]);
   const [autosaveStatus, setAutosaveStatus] = useState('');
@@ -225,17 +254,22 @@ export default function App() {
 
   // Conversational AI Relighting & Adjustments state
   const [slmStatus, setSlmStatus] = useState<SlmStatus | null>(null);
+  const [providerStatus, setProviderStatus] = useState<ProviderStatusResponse | null>(null);
+  const [visualContext, setVisualContext] = useState<VisualContext | null>(null);
   const [convStage, setConvStage] = useState<ConversationalStage>('idle');
   const [convClarification, setConvClarification] = useState<string | null>(null);
+  const [convAnswer, setConvAnswer] = useState<string | null>(null);
   const [convError, setConvError] = useState<string | null>(null);
   const [convPendingOpId, setConvPendingOpId] = useState<string | null>(null);
   const convAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     fetchSlmStatus().then(setSlmStatus);
+    fetchProvidersStatus().then(setProviderStatus);
   }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const addLayerInputRef = useRef<HTMLInputElement>(null);
 
   const activeDoc = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
   useEffect(() => {
@@ -261,6 +295,8 @@ export default function App() {
     setSrError(null);
     setConvError(null);
     setConvClarification(null);
+    setConvAnswer(null);
+    setVisualContext(null);
     setSrOriginalAiMask(null);
     setSrRefinement(null);
   }, [activeTabId]);
@@ -621,6 +657,67 @@ export default function App() {
     });
   };
 
+  const handleAddImageLayerFiles = (files: FileList) => {
+    if (!activeDoc) return;
+    setImportError(null);
+    Array.from(files).forEach((file) => {
+      if (!file.type.startsWith('image/')) {
+        setImportError(`Unsupported file "${file.name}". Please select a PNG, JPEG, or WebP image.`);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => setImportError(`Failed to read "${file.name}".`);
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => setImportError(`Could not decode "${file.name}".`);
+        img.onload = () => {
+          if (img.width <= 0 || img.height <= 0) return;
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          canvas.getContext('2d')!.drawImage(img, 0, 0);
+
+          const fitScale = Math.min(1, (activeDoc.width * 0.85) / img.width, (activeDoc.height * 0.85) / img.height);
+          const w = Math.max(16, Math.round(img.width * fitScale));
+          const h = Math.max(16, Math.round(img.height * fitScale));
+
+          const newLayer: Layer = {
+            id: crypto.randomUUID(),
+            name: file.name.replace(/\.[^.]+$/, ''),
+            type: 'raster',
+            visible: true,
+            locked: false,
+            opacity: 100,
+            fill: 100,
+            blendMode: 'normal',
+            x: Math.round((activeDoc.width - w) / 2),
+            y: Math.round((activeDoc.height - h) / 2),
+            width: w,
+            height: h,
+            rotation: 0,
+            scaleX: Number((w / img.width).toFixed(3)),
+            scaleY: Number((h / img.height).toFixed(3)),
+            canvas,
+            adjustments: { ...DEFAULT_ADJUSTMENTS },
+            parentId: null,
+          };
+          newLayer.thumbnailUrl = generateLayerThumbnail(newLayer);
+          updateActiveDoc(
+            (d) => ({
+              ...d,
+              layers: [newLayer, ...d.layers],
+              activeLayerId: newLayer.id,
+            }),
+            `Add Layer: ${newLayer.name}`
+          );
+          setActiveTool('move');
+        };
+        img.src = reader.result as string;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
   const handleCreateNewDoc = (name: string, width: number, height: number, bg: string) => {
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -787,6 +884,28 @@ export default function App() {
     setPendingCrop(null);
   };
 
+  const handleMorphSelection = (delta: number) => {
+    if (!activeDoc?.selection?.active) return;
+    const morphed = morphMask(activeDoc.selection.mask, activeDoc.width, activeDoc.height, delta);
+    const nextSel = combineSelections(null, morphed, activeDoc.width, activeDoc.height, 'replace');
+    updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Refine Selection Mask');
+  };
+
+  const handleFeatherSelection = (radius: number) => {
+    if (!activeDoc?.selection?.active) return;
+    const feathered = new Uint8Array(activeDoc.selection.mask);
+    featherMaskInPlace(feathered, activeDoc.width, activeDoc.height, radius);
+    const nextSel = combineSelections(null, feathered, activeDoc.width, activeDoc.height, 'replace');
+    updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Feather Selection Mask');
+  };
+
+  const handleCleanupSelection = () => {
+    if (!activeDoc?.selection?.active) return;
+    const cleaned = cleanupMask(activeDoc.selection.mask, activeDoc.width, activeDoc.height);
+    const nextSel = combineSelections(null, cleaned, activeDoc.width, activeDoc.height, 'replace');
+    updateActiveDoc((d) => ({ ...d, selection: nextSel }), 'Cleanup Selection Mask');
+  };
+
   const handleFlipLayer = (axis: 'h' | 'v') => {
     if (!activeDoc) return;
     updateActiveDoc((d) => {
@@ -849,6 +968,17 @@ export default function App() {
           e.target.value = '';
         }}
       />
+      <input
+        ref={addLayerInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files?.length) handleAddImageLayerFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
 
       <TopBar
         doc={activeDoc}
@@ -870,6 +1000,38 @@ export default function App() {
         onCancelCrop={() => setPendingCrop(null)}
         onNewDoc={() => setShowNewModal(true)}
         onOpenImage={() => fileInputRef.current?.click()}
+        onAddImageLayer={() => addLayerInputRef.current?.click()}
+        onOpenResizeDoc={() => {
+          if (activeDoc) {
+            setResizeWidth(activeDoc.width);
+            setResizeHeight(activeDoc.height);
+            setShowResizeModal(true);
+          }
+        }}
+        onRotateDoc={(angle) =>
+          activeDoc && updateActiveDoc((d) => rotateDocumentInDoc(d, angle), `Rotate Document ${angle}°`)
+        }
+        onFlipDoc={(axis) =>
+          activeDoc && updateActiveDoc((d) => flipDocumentInDoc(d, axis), `Flip Document ${axis.toUpperCase()}`)
+        }
+        maintainAspectRatio={maintainAspectRatio}
+        onToggleMaintainAspect={() => setMaintainAspectRatio((v) => !v)}
+        onTransformActiveLayer={(patch) =>
+          activeDoc &&
+          updateActiveDoc(
+            (d) => transformLayerInDoc(d, d.activeLayerId, { ...patch, maintainAspectRatio }),
+            'Transform Layer'
+          )
+        }
+        onAlignActiveLayer={(align) =>
+          activeDoc && updateActiveDoc((d) => alignLayerInDoc(d, d.activeLayerId, align), 'Align Layer')
+        }
+        onResetLayerTransform={() =>
+          activeDoc && updateActiveDoc((d) => resetLayerTransformInDoc(d, d.activeLayerId), 'Reset Transform')
+        }
+        onUpdateActiveText={(patch) =>
+          activeDoc && updateActiveDoc((d) => updateTextLayerInDoc(d, d.activeLayerId, patch), 'Edit Text')
+        }
         onOpenProjects={handleOpenProjectsModal}
         onSaveProject={handleSaveProject}
         onExport={(fmt) => activeDoc && exportDocumentAsImage(activeDoc, fmt)}
@@ -912,6 +1074,10 @@ export default function App() {
             'Invert Selection'
           )
         }
+        onSelectTool={setActiveTool}
+        onMorphSelection={handleMorphSelection}
+        onFeatherSelection={handleFeatherSelection}
+        onCleanupSelection={handleCleanupSelection}
         onFlipLayer={handleFlipLayer}
         onRotateLayer90={handleRotateLayer90}
         autosaveStatus={autosaveStatus}
@@ -1036,6 +1202,22 @@ export default function App() {
             pendingCrop={pendingCrop}
             onChangePendingCrop={setPendingCrop}
             onUpdateDoc={updateActiveDoc}
+            maintainAspectRatio={maintainAspectRatio}
+            onCreateTextAt={(pt) => {
+              const content = window.prompt('Enter text:', 'New Text');
+              if (content === null || !content.trim()) return;
+              updateActiveDoc(
+                (d) => createTextLayerInDoc(d, { content: content.trim(), x: pt.x, y: pt.y, color: foregroundColor }).doc,
+                'Add Text Layer'
+              );
+              setActiveTool('move');
+            }}
+            onEditTextLayer={(layer) => {
+              if (!layer.text) return;
+              const next = window.prompt('Edit text:', layer.text.content);
+              if (next === null) return;
+              updateActiveDoc((d) => updateTextLayerInDoc(d, layer.id, { content: next }), 'Edit Text');
+            }}
             onSetZoomPan={(zoom, panX, panY) =>
               updateActiveDoc((d) => ({ ...d, zoom, panX, panY }))
             }
@@ -1499,8 +1681,15 @@ export default function App() {
                     <ConversationalPanel
                       doc={activeDoc}
                       slmStatus={slmStatus}
+                      providerStatus={providerStatus}
+                      onChangeProviderMode={async (mode) => {
+                        const updated = await setAiProviderMode(mode);
+                        if (updated) setProviderStatus(updated);
+                      }}
+                      visualContext={visualContext}
                       stage={convStage}
                       clarificationMsg={convClarification}
+                      answerMsg={convAnswer}
                       errorMsg={convError}
                       pendingOpId={convPendingOpId}
                       onSubmitCommand={async (cmd) => {
@@ -1513,6 +1702,7 @@ export default function App() {
                         const targetLayerId = activeLayer.id;
                         setConvError(null);
                         setConvClarification(null);
+                        setConvAnswer(null);
                         setConvStage('Understanding command');
 
                         // Remove any unaccepted pending preview before starting a new command
@@ -1524,14 +1714,50 @@ export default function App() {
                           setConvPendingOpId(null);
                         }
 
-                        const prevConvOps = (activeDoc.aiOperations ?? []).filter(
+                        const workingCanvas = getWorkingLayerCanvas(activeDoc, activeLayer);
+                        const stateSig = getLayerStateSignature(activeDoc, targetLayerId);
+                        const visualCtx = await getOrAnalyzeVisualContext(targetDocId, stateSig, workingCanvas);
+                        setVisualContext(visualCtx);
+
+                        // Handle non-editing visual questions directly without modifying the image
+                        if (isVisualQuestion(cmd)) {
+                          setConvAnswer(answerVisualQuestion(cmd, visualCtx));
+                          setConvStage('idle');
+                          return;
+                        }
+
+                        // 0. Check Unified Editor Action Registry (layers, text, transform, align, crop, resize, rotate)
+                        const editorPlan = planAiEditorActions(cmd, activeDoc);
+                        let docForAdjustments = activeDoc;
+                        if (editorPlan.commands.length > 0) {
+                          const execRes = executeAiEditorCommands(activeDoc, editorPlan.commands);
+                          if (execRes.errors.length > 0 && execRes.executedDescriptions.length === 0) {
+                            setConvError(execRes.errors.join(' '));
+                            setConvStage('Failed');
+                            return;
+                          }
+                          docForAdjustments = execRes.doc;
+                          updateActiveDoc(() => execRes.doc, editorPlan.summary || 'AI Editor Action');
+                          if (editorPlan.remainingAdjustmentClauses.length === 0) {
+                            setConvAnswer(`Executed: ${execRes.executedDescriptions.join('; ')}`);
+                            setConvStage('Applied');
+                            return;
+                          }
+                        }
+
+                        const adjCommand =
+                          editorPlan.commands.length > 0 && editorPlan.remainingAdjustmentClauses.length > 0
+                            ? editorPlan.remainingAdjustmentClauses.join(', ')
+                            : cmd;
+                        const prevConvOps = (docForAdjustments.aiOperations ?? []).filter(
                           (o) => o.conversational && !o.conversational.isPreview
                         );
                         let parserSource: 'slm' | 'rule-based-fallback' = 'rule-based-fallback';
                         let slmModelId: string | undefined;
-                        let plan = planConversationalOperations(cmd, {
-                          hasActiveSelection: Boolean(activeDoc.selection?.active),
+                        let plan = planConversationalOperations(adjCommand, {
+                          hasActiveSelection: Boolean(docForAdjustments.selection?.active),
                           previousConversationalOps: prevConvOps,
+                          visualContext: visualCtx,
                         });
 
                         if (plan.guidedTargets) {
@@ -1560,8 +1786,8 @@ export default function App() {
                           plan.action !== 'redo' &&
                           plan.action !== 'refine_plan'
                         ) {
-                          const slmRes = await tryParseWithSlm(cmd);
-                          if (slmRes) {
+                          const slmRes = await tryParseWithSlm(adjCommand, undefined, visualCtx);
+                          if (slmRes && slmRes.plan.operations.length > 0) {
                             plan = slmRes.plan;
                             parserSource = 'slm';
                             slmModelId = slmRes.modelId;
@@ -1583,9 +1809,11 @@ export default function App() {
                           setConvStage('idle');
                           return;
                         }
-
-                        const workingCanvas = getWorkingLayerCanvas(activeDoc, activeLayer);
-                        const stateSig = getLayerStateSignature(activeDoc, targetLayerId);
+                        if (plan.action === 'plan' && plan.operations.length === 0) {
+                          setConvError('Could not generate any valid adjustments for that instruction. Try specifying a change (e.g. brighten, warm up, increase contrast) or target region.');
+                          setConvStage('Failed');
+                          return;
+                        }
 
                         // Targeted refinement of an existing single or grouped Edit Card
                         if (plan.action === 'refine_plan' && plan.refinement) {
@@ -2028,6 +2256,45 @@ export default function App() {
                           ),
                         }))
                       }
+                      onUpdateOpParam={(opId, paramKey, value, subId) =>
+                        updateActiveDoc((d) => ({
+                          ...d,
+                          aiOperations: (d.aiOperations ?? []).map((o) => {
+                            if (o.id !== opId || !o.conversational) return o;
+                            const isEffect = ['blur', 'sharpen', 'vignette', 'rain'].includes(paramKey);
+                            const patchNode = <
+                              T extends {
+                                adjustments: typeof o.conversational.adjustments;
+                                effects?: typeof o.conversational.effects;
+                                lighting?: typeof o.conversational.lighting;
+                              },
+                            >(
+                              node: T
+                            ): T => {
+                              if (paramKey === 'lightIntensity' && node.lighting) {
+                                return { ...node, lighting: { ...node.lighting, intensity: value } };
+                              }
+                              if (isEffect) {
+                                return { ...node, effects: { ...node.effects, [paramKey]: value } };
+                              }
+                              return { ...node, adjustments: { ...node.adjustments, [paramKey]: value } };
+                            };
+
+                            if (subId && o.conversational.subOperations) {
+                              return {
+                                ...o,
+                                conversational: {
+                                  ...o.conversational,
+                                  subOperations: o.conversational.subOperations.map((s) =>
+                                    s.id === subId ? patchNode(s) : s
+                                  ),
+                                },
+                              };
+                            }
+                            return { ...o, conversational: patchNode(o.conversational) };
+                          }),
+                        }))
+                      }
                       onLoadMaskFromOp={(opId, subId) => {
                         const op = activeDoc.aiOperations?.find((o) => o.id === opId);
                         if (!op) return;
@@ -2405,6 +2672,80 @@ export default function App() {
 
       {showNewModal && (
         <NewDocModal onClose={() => setShowNewModal(false)} onCreate={handleCreateNewDoc} />
+      )}
+      {showResizeModal && activeDoc && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+          }}
+        >
+          <div style={{ backgroundColor: '#232328', border: '1px solid #3f3f46', borderRadius: 8, padding: 16, width: 300 }}>
+            <h3 style={{ margin: '0 0 10px 0', fontSize: 13, color: '#e4e4e7' }}>Resize Document</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Width (px)</span>
+                <input
+                  type="number"
+                  min={16}
+                  max={8192}
+                  value={resizeWidth}
+                  onChange={(e) => {
+                    const nw = Math.max(16, Number(e.target.value));
+                    setResizeWidth(nw);
+                    if (resizeKeepAspect && activeDoc.width > 0) {
+                      setResizeHeight(Math.max(16, Math.round((nw * activeDoc.height) / activeDoc.width)));
+                    }
+                  }}
+                  style={{ width: 90, background: '#18181b', color: '#e4e4e7', border: '1px solid #3f3f46', borderRadius: 4, padding: '3px 6px' }}
+                />
+              </label>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Height (px)</span>
+                <input
+                  type="number"
+                  min={16}
+                  max={8192}
+                  value={resizeHeight}
+                  onChange={(e) => {
+                    const nh = Math.max(16, Number(e.target.value));
+                    setResizeHeight(nh);
+                    if (resizeKeepAspect && activeDoc.height > 0) {
+                      setResizeWidth(Math.max(16, Math.round((nh * activeDoc.width) / activeDoc.height)));
+                    }
+                  }}
+                  style={{ width: 90, background: '#18181b', color: '#e4e4e7', border: '1px solid #3f3f46', borderRadius: 4, padding: '3px 6px' }}
+                />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input type="checkbox" checked={resizeKeepAspect} onChange={(e) => setResizeKeepAspect(e.target.checked)} />
+                <span>Maintain Aspect Ratio</span>
+              </label>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+              <button
+                onClick={() => setShowResizeModal(false)}
+                style={{ background: '#27272a', color: '#d4d4d8', border: '1px solid #3f3f46', borderRadius: 4, padding: '5px 10px', cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  updateActiveDoc((d) => resizeDocumentInDoc(d, resizeWidth, resizeHeight), 'Resize Document');
+                  setShowResizeModal(false);
+                }}
+                style={{ background: '#2563eb', color: '#fff', border: '1px solid #3b82f6', borderRadius: 4, padding: '5px 10px', cursor: 'pointer' }}
+              >
+                Resize
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {showProjectsModal && (
         <ProjectsModal

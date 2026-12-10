@@ -630,7 +630,7 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
   const patchCanvas = document.createElement('canvas');
   patchCanvas.width = region.width;
   patchCanvas.height = region.height;
-  patchCanvas.getContext('2d')!.drawImage(patchImg, 0, 0);
+  patchCanvas.getContext('2d')!.drawImage(patchImg, 0, 0, region.width, region.height);
 
   onProgress?.(95, 'Finalizing non-destructive edit...');
   const processingTimeMs = json.processingTimeMs || Math.max(1, Math.round(performance.now() - t0));

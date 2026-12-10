@@ -194,6 +194,41 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
     }
   });
 
+  app.get('/api/ai/vision/status', async (_req, res) => {
+    try {
+      const r = await fetch(`${AI_SERVICE_URL}/vision/status`, { signal: AbortSignal.timeout(8000) });
+      const data = await r.json();
+      res.status(r.status).json(data);
+    } catch (err) {
+      res.json({ externalVisionEnabled: false, externalVisionConfigured: false, active: false, provider: 'local-opencv', details: String(err) });
+    }
+  });
+
+  app.get('/api/ai/providers/status', async (_req, res) => {
+    try {
+      const r = await fetch(`${AI_SERVICE_URL}/providers/status`, { signal: AbortSignal.timeout(8000) });
+      const data = await r.json();
+      res.status(r.status).json(data);
+    } catch (err) {
+      res.status(503).json({ error: 'Provider status unavailable', details: String(err) });
+    }
+  });
+
+  app.post('/api/ai/providers/mode', async (req, res) => {
+    try {
+      const r = await fetch(`${AI_SERVICE_URL}/providers/mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = await r.json();
+      res.status(r.status).json(data);
+    } catch (err) {
+      res.status(503).json({ error: 'Failed to update AI provider mode', details: String(err) });
+    }
+  });
+
   app.post('/api/ai/parse-intent', async (req, res) => {
     try {
       const r = await fetch(`${AI_SERVICE_URL}/parse-intent`, {
@@ -206,6 +241,24 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
       res.status(r.status).json(data);
     } catch (err) {
       res.json({ usedSlm: false, fallbackRequired: true, reason: String(err) });
+    }
+  });
+
+  app.post('/api/ai/analyze-image', async (req, res) => {
+    try {
+      const r = await fetch(`${AI_SERVICE_URL}/analyze-image`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+        signal: AbortSignal.timeout(35000),
+      });
+      const data = await r.json();
+      res.status(r.status).json(data);
+    } catch (err) {
+      res.status(503).json({
+        error: 'Visual understanding service is unavailable',
+        details: String(err),
+      });
     }
   });
 

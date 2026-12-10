@@ -93,7 +93,7 @@ function splitCompoundClauses(rawCommand: string): {
   let globalExclusion: RegionSpec | undefined;
 
   const exclRegex =
-    /(?:,?\s*(?:but|and|while)?\s*)((?:keep(?:ing)?|leave|leaving)\s+(?:the\s+)?(?:subject|background|sky|person|face|skin)\s+(?:unchanged|alone|as is|as it is|untouched|natural)|(?:don't|do not)\s+(?:touch|change|affect|modify)\s+(?:the\s+)?(?:subject|background|sky|person|face|skin))/i;
+    /(?:,?\s*(?:but|and|while)?\s*)((?:keep(?:ing)?|leave|leaving)\s+(?:the\s+)?(?:subject|background|sky|person|face|skin)\s+(?:unchanged|alone|as is|as it is|untouched|natural)|(?:don't|do not)\s+(?:touch|change|affect|modify)\s+(?:the\s+)?(?:subject|background|sky|person|face|skin)|without\s+(?:(?:changing|affecting|touching|modifying)\s+)?(?:the\s+)?(?:subject|background|sky|person|face|skin))/i;
   const exclMatch = working.match(exclRegex);
   if (exclMatch) {
     const { region } = extractRegionSpec(exclMatch[1], false);
@@ -139,6 +139,14 @@ export function planConversationalOperations(
   options: {
     hasActiveSelection?: boolean;
     previousConversationalOps?: AiEditOperation[];
+    visualContext?: {
+      lighting?: {
+        exposure?: string;
+        temperature?: string;
+        highlight_clip_pct?: number;
+        mean_luminance?: number;
+      };
+    } | null;
   } = {}
 ): ConversationalOperationPlan {
   const trimmed = rawCommand.trim();
@@ -399,6 +407,7 @@ export function planConversationalOperations(
     const parsed: ParsedConversationalIntent = parseConversationalCommand(clause, {
       hasActiveSelection: options.hasActiveSelection,
       previousConversationalOps: prevOps,
+      visualContext: options.visualContext,
     });
 
     const tone = cl.match(/\b(?:warm|cool)\s+(?:the\s+)?(shadows|highlights)\b/);

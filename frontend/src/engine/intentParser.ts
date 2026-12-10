@@ -274,7 +274,7 @@ function parseSpatialTarget(text: string): SpatialTarget | null {
   if (/\b(left half|left side|left)\b/.test(text)) return 'left_half';
   if (/\b(right half|right side|right)\b/.test(text)) return 'right_half';
   if (/\b(top half|upper half|top side|top)\b/.test(text)) return 'top_half';
-  if (/\b(bottom half|lower half|bottom side|bottom)\b/.test(text)) return 'bottom_half';
+  if (/\b(bottom half|lower half|bottom side|bottom|rocks|rocky foreground|stones|boulders|ground|terrain)\b/.test(text)) return 'bottom_half';
   if (/\b(center|middle)\b/.test(text)) return 'center';
   return null;
 }
@@ -296,7 +296,7 @@ export function extractRegionSpec(
 
   // Check for explicit exclusions like "keep the subject unchanged", "don't touch the face", "keep the skin natural"
   const exclusionMatch = text.match(
-    /(?:keep(?:ing)?|leave|leaving)\s+(?:the\s+)?(subject|background|sky|person|face|skin)\s+(?:unchanged|alone|as is|as it is|untouched|natural)|(?:don't|do not)\s+(?:touch|change|affect|modify)\s+(?:the\s+)?(subject|background|sky|person|face|skin)|(?:excluding|except|without|not)\s+(?:the\s+)?(subject|background|sky|person|face|skin)/
+    /(?:keep(?:ing)?|leave|leaving)\s+(?:the\s+)?(subject|background|sky|person|face|skin)\s+(?:unchanged|alone|as is|as it is|untouched|natural)|(?:don't|do not)\s+(?:touch|change|affect|modify)\s+(?:the\s+)?(subject|background|sky|person|face|skin)|(?:excluding|except|without(?:\s+(?:changing|affecting|touching|modifying))?|not)\s+(?:the\s+)?(subject|background|sky|person|face|skin)/
   );
   const rawExcluded = exclusionMatch?.[1] || exclusionMatch?.[2] || exclusionMatch?.[3];
   const excludedWord = (rawExcluded === 'skin' ? 'face' : rawExcluded) as SemanticTarget | undefined;
@@ -378,6 +378,14 @@ export function parseConversationalCommand(
   options: {
     hasActiveSelection?: boolean;
     previousConversationalOps?: AiEditOperation[];
+    visualContext?: {
+      lighting?: {
+        exposure?: string;
+        temperature?: string;
+        highlight_clip_pct?: number;
+        mean_luminance?: number;
+      };
+    } | null;
   } = {}
 ): ParsedConversationalIntent {
   const trimmed = rawCommand.trim();
@@ -446,7 +454,11 @@ export function parseConversationalCommand(
   }
 
   // 3. Relative refinement of previous Edit Card
-  if (latestOp?.conversational && isRelativeRefinement(text) && !/\b(sky|face|golden hour|sunset|cinematic|blue hour)\b/.test(text)) {
+  if (
+    latestOp?.conversational &&
+    isRelativeRefinement(text) &&
+    !/\b(sky|face|golden hour|sunset|cinematic|blue hour|sunlight|sunny|sunshine|rocks|foreground|people|person)\b/.test(text)
+  ) {
     const mag = detectMagnitude(text);
     const refineDelta: ParsedConversationalIntent['refineDelta'] = {};
     const parts: string[] = [];
@@ -583,6 +595,49 @@ export function parseConversationalCommand(
     };
   }
 
+  // 5b. Natural Sunlight / Sunny Look (with or without explicit direction)
+  if (/\b(sunlight|sunny|sunshine|sunbeam|sunlit)\b/.test(text)) {
+    const reduce = /\b(reduce|less|decrease|lower|dim|remove)\b/.test(text);
+    const sign = reduce ? -1 : 1;
+    const isBrightAlready =
+      Boolean(options.visualContext?.lighting?.exposure?.includes('overexposed')) ||
+      (options.visualContext?.lighting?.highlight_clip_pct ?? 0) > 4;
+
+    const expVal = reduce
+      ? Number((-0.3 * mag).toFixed(2))
+      : Number(((isBrightAlready ? 0.16 : 0.28) * mag).toFixed(2));
+    const tempVal = sign * Math.round(12 * mag);
+    const hiVal = reduce ? -Math.round(14 * mag) : isBrightAlready ? 4 : Math.round(10 * mag);
+    const shVal = sign * Math.round(12 * mag);
+    const vibVal = sign * Math.round(8 * mag);
+
+    return {
+      action: 'lighting',
+      operation: reduce ? 'reduce_sunlight' : 'enhance_sunlight',
+      region,
+      regionLabel,
+      parameters: {
+        exposure: expVal,
+        temperature: tempVal,
+        highlights: hiVal,
+        shadows: shVal,
+        vibrance: vibVal,
+      },
+      lighting: reduce
+        ? undefined
+        : {
+            direction: 'top_left',
+            intensity: Number(Math.min(0.45, 0.22 * mag).toFixed(2)),
+            softness: 0.82,
+            warmth: 28,
+            falloff: 1.0,
+          },
+      confidence: 0.92,
+      requiresClarification: false,
+      summary: `${reduce ? 'Reduce sunlight' : 'Enhance natural sunlight'} on ${regionLabel}`,
+    };
+  }
+
   // 6. Parametric Adjustments & Local Effects (supports multi-parameter commands)
   const parameters: Partial<BasicAdjustments> = {};
   const effects: LocalEffectParams = {};
@@ -620,10 +675,10 @@ export function parseConversationalCommand(
     const reduce = /\b(reduce|lower|decrease|less|recover|tone down|bring down|darker)\b/.test(text);
     parameters.highlights = (reduce ? -1 : 1) * Math.round(30 * mag);
     ops.push(`Highlights ${parameters.highlights > 0 ? '+' : ''}${parameters.highlights}`);
-  } else if (/\b(harsh lighting|softer look)\b/.test(text)) {
-    parameters.highlights = -Math.round(22 * mag);
-    parameters.contrast = -Math.round(12 * mag);
-    parameters.shadows = Math.round(14 * mag);
+  } else if (/\b(harsh lighting|softer look)\b/.test(text) || (/^\s*(?:make it\s+)?softer\s*\.?\s*$/.test(text))) {
+    parameters.highlights = -Math.round(18 * mag);
+    parameters.contrast = -Math.round(14 * mag);
+    parameters.shadows = Math.round(12 * mag);
     ops.push(`Highlights ${parameters.highlights}`, `Contrast ${parameters.contrast}`, `Shadows +${parameters.shadows}`);
   }
 
@@ -649,7 +704,10 @@ export function parseConversationalCommand(
   if (/\b(black and white|monochrome|grayscale)\b/.test(text)) {
     parameters.saturation = -100;
     ops.push('Saturation -100');
-  } else if (/\b(less artificial|natural)\b/.test(text) && !/\bskin natural\b/.test(text)) {
+  } else if (
+    /\b(less artificial|natural)\b/.test(text) &&
+    !/\b(skin natural|natural color|natural colors|natural sunlight|natural light|natural lighting|keep.*natural)\b/.test(text)
+  ) {
     parameters.saturation = -Math.round(15 * mag);
     parameters.contrast = -Math.round(8 * mag);
     ops.push(`Saturation ${parameters.saturation}`, `Contrast ${parameters.contrast}`);

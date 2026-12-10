@@ -12,6 +12,62 @@ export interface SlmStatus {
   fallbackActive: boolean;
 }
 
+export type AiBillingMode = 'local_only' | 'free_cloud' | 'advanced_cloud';
+
+export interface ProviderStatusResponse {
+  mode: AiBillingMode;
+  quotaDateUtc: string;
+  resetSchedule: string;
+  lastExecution: {
+    provider: string;
+    modelId: string;
+    executionScope: string;
+    fallbackUsed: boolean;
+  };
+  providers: Record<
+    string,
+    {
+      name: string;
+      modelId?: string;
+      freeTier: boolean;
+      configured: boolean;
+      capabilities: string[];
+      requestsToday?: number;
+      dailyLimit?: number;
+      remainingEstimate?: number;
+      neuronsToday?: number;
+      dailyNeuronLimit?: number;
+      remainingNeurons?: number;
+      creditsRemainingEstimate?: number;
+      lastError?: string | null;
+    }
+  >;
+}
+
+export async function fetchProvidersStatus(): Promise<ProviderStatusResponse | null> {
+  try {
+    const res = await fetch('/api/ai/providers/status');
+    if (!res.ok) return null;
+    return (await res.json()) as ProviderStatusResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function setAiProviderMode(mode: AiBillingMode): Promise<ProviderStatusResponse | null> {
+  try {
+    const res = await fetch('/api/ai/providers/mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ProviderStatusResponse;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchSlmStatus(): Promise<SlmStatus> {
   try {
     const res = await fetch('/api/ai/slm/status');
@@ -55,14 +111,15 @@ function mapStringToRegion(regionStr: string, excludeStr?: string | null): Regio
  */
 export async function tryParseWithSlm(
   command: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  visualContext?: unknown
 ): Promise<{ plan: ConversationalOperationPlan; modelId: string } | null> {
   try {
     const res = await fetch('/api/ai/parse-intent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({ command }),
+      body: JSON.stringify({ command, visualContext: visualContext ?? undefined }),
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -103,6 +160,14 @@ export async function tryParseWithSlm(
               rain: typeof rawParams.rain === 'number' ? rawParams.rain : undefined,
             }
           : undefined;
+
+      const hasAdj = Object.values(params).some((v) => typeof v === 'number' && Math.abs(v) > 1e-6);
+      const hasEffect =
+        effects &&
+        Object.values(effects).some((v) => typeof v === 'number' && Math.abs(v) > 1e-6);
+      if (!hasAdj && !hasEffect) {
+        continue;
+      }
 
       operations.push({
         operationType: String(op.operationType || 'adjust'),

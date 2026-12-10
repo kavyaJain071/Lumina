@@ -48,6 +48,7 @@ export function cloneLayer(layer: Layer): Layer {
   return {
     ...layer,
     adjustments: { ...layer.adjustments },
+    text: layer.text ? { ...layer.text } : undefined,
     canvas: layer.canvas ? cloneCanvas(layer.canvas) : undefined,
     mask: layer.mask
       ? {

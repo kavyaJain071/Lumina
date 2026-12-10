@@ -15,8 +15,15 @@ import {
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
-import { SlmStatus } from '../engine/slmClient';
-import { AiEditOperation, DocumentTab } from '../engine/types';
+import { AiBillingMode, ProviderStatusResponse, SlmStatus } from '../engine/slmClient';
+import { VisualContext } from '../engine/visualContext';
+import {
+  AiEditOperation,
+  BasicAdjustments,
+  DirectionalLightParams,
+  DocumentTab,
+  LocalEffectParams,
+} from '../engine/types';
 
 export type ConversationalStage =
   | 'idle'
@@ -31,8 +38,12 @@ export type ConversationalStage =
 interface ConversationalPanelProps {
   doc: DocumentTab;
   slmStatus?: SlmStatus | null;
+  providerStatus?: ProviderStatusResponse | null;
+  onChangeProviderMode?: (mode: AiBillingMode) => void;
+  visualContext?: VisualContext | null;
   stage: ConversationalStage;
   clarificationMsg: string | null;
+  answerMsg?: string | null;
   errorMsg: string | null;
   pendingOpId: string | null;
   onSubmitCommand: (command: string) => void;
@@ -44,25 +55,47 @@ interface ConversationalPanelProps {
   onToggleOperation: (opId: string) => void;
   onToggleSubOperation?: (opId: string, subId: string) => void;
   onUpdateOpIntensity: (opId: string, scale: number) => void;
+  onUpdateOpParam?: (opId: string, paramKey: string, value: number, subId?: string) => void;
   onLoadMaskFromOp: (opId: string, subId?: string) => void;
   onDeleteOperation: (opId: string) => void;
   onToggleBeforeAfter: () => void;
 }
 
 const EXAMPLE_COMMANDS = [
+  'Increase the sunlight',
   'Brighten the sky a little',
-  'Warm the image, increase contrast and brighten the subject',
   'Make this look like golden hour',
-  'Add soft light from the upper left',
-  'Darken the background and blur it slightly',
+  'Make the people brighter without changing the background',
+  'Make it look more cinematic with warm sunlight',
   'Make the warmth less intense',
 ];
+
+const PARAM_META: Record<string, { label: string; min: number; max: number; step: number }> = {
+  exposure: { label: 'Exposure', min: -2, max: 2, step: 0.05 },
+  brightness: { label: 'Brightness', min: -100, max: 100, step: 1 },
+  contrast: { label: 'Contrast', min: -100, max: 100, step: 1 },
+  highlights: { label: 'Highlights', min: -100, max: 100, step: 1 },
+  shadows: { label: 'Shadows', min: -100, max: 100, step: 1 },
+  temperature: { label: 'Temperature', min: -100, max: 100, step: 1 },
+  tint: { label: 'Tint', min: -100, max: 100, step: 1 },
+  saturation: { label: 'Saturation', min: -100, max: 100, step: 1 },
+  vibrance: { label: 'Vibrance', min: -100, max: 100, step: 1 },
+  sharpen: { label: 'Sharpen', min: 0, max: 100, step: 1 },
+  blur: { label: 'Blur', min: 0, max: 30, step: 0.5 },
+  vignette: { label: 'Vignette', min: -100, max: 100, step: 1 },
+  rain: { label: 'Rain', min: 0, max: 100, step: 1 },
+  lightIntensity: { label: 'Light Intensity', min: 0, max: 1, step: 0.05 },
+};
 
 export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
   doc,
   slmStatus,
+  providerStatus,
+  onChangeProviderMode,
+  visualContext,
   stage,
   clarificationMsg,
+  answerMsg,
   errorMsg,
   pendingOpId,
   onSubmitCommand,
@@ -74,6 +107,7 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
   onToggleOperation,
   onToggleSubOperation,
   onUpdateOpIntensity,
+  onUpdateOpParam,
   onLoadMaskFromOp,
   onDeleteOperation,
   onToggleBeforeAfter,
@@ -102,6 +136,58 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
 
   const toggleExpand = (id: string) => {
     setExpandedCards((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
+  };
+
+  const renderParamSliders = (
+    opId: string,
+    adjustments?: Partial<BasicAdjustments>,
+    effects?: LocalEffectParams,
+    lighting?: DirectionalLightParams,
+    subId?: string
+  ) => {
+    const entries: Array<{ key: string; value: number }> = [];
+    if (adjustments) {
+      for (const [k, v] of Object.entries(adjustments)) {
+        if (typeof v === 'number' && PARAM_META[k] && v !== 0) {
+          entries.push({ key: k, value: v });
+        }
+      }
+    }
+    if (effects) {
+      for (const k of ['blur', 'sharpen', 'vignette', 'rain'] as const) {
+        const v = effects[k];
+        if (typeof v === 'number' && v !== 0) entries.push({ key: k, value: v });
+      }
+    }
+    if (lighting && typeof lighting.intensity === 'number' && lighting.intensity !== 0) {
+      entries.push({ key: 'lightIntensity', value: lighting.intensity });
+    }
+    if (entries.length === 0) return null;
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 5, marginBottom: 4 }}>
+        {entries.map(({ key, value }) => {
+          const meta = PARAM_META[key];
+          return (
+            <div key={key}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: '#d4d4d8' }}>
+                <span>{meta.label}</span>
+                <span>{meta.step < 1 ? value.toFixed(2) : Math.round(value)}</span>
+              </div>
+              <input
+                type="range"
+                min={meta.min}
+                max={meta.max}
+                step={meta.step}
+                value={value}
+                onChange={(e) => onUpdateOpParam?.(opId, key, Number(e.target.value), subId)}
+                style={{ width: '100%' }}
+              />
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   const renderSubOperations = (op: AiEditOperation) => {
@@ -174,6 +260,7 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
                   Target: {sub.regionLabel} ({sub.maskAreaPercent}%) · {sub.executionType}
                 </div>
                 {sub.modelUsed && <div style={{ color: '#71717a' }}>Model: {sub.modelUsed}</div>}
+                {renderParamSliders(op.id, sub.adjustments, sub.effects, sub.lighting, sub.id)}
               </div>
             ))}
           </div>
@@ -197,6 +284,64 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
         {stage !== 'idle' && (
           <div style={{ fontSize: 10, color: stage === 'Failed' ? '#f87171' : '#93c5fd', marginBottom: 4 }}>
             Status: {stage}
+          </div>
+        )}
+        {visualContext && (
+          <div
+            data-testid="visual-context-summary"
+            style={{
+              fontSize: 9.5,
+              color: '#a1a1aa',
+              backgroundColor: '#18181b',
+              border: '1px solid #2e2e36',
+              borderRadius: 4,
+              padding: '4px 6px',
+              marginBottom: 6,
+            }}
+          >
+            <strong style={{ color: '#93c5fd' }}>Scene:</strong> {visualContext.scene_summary}
+          </div>
+        )}
+        {providerStatus && (
+          <div
+            data-testid="provider-quota-bar"
+            style={{
+              fontSize: 9.5,
+              color: '#a1a1aa',
+              backgroundColor: '#18181b',
+              border: '1px solid #2e2e36',
+              borderRadius: 4,
+              padding: '4px 6px',
+              marginBottom: 6,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+            }}
+          >
+            <span>
+              Last: <strong style={{ color: '#e4e4e7' }}>{providerStatus.lastExecution.executionScope}</strong> (
+              {providerStatus.lastExecution.provider})
+            </span>
+            {onChangeProviderMode && (
+              <select
+                value={providerStatus.mode}
+                onChange={(e) => onChangeProviderMode(e.target.value as AiBillingMode)}
+                style={{
+                  background: '#27272a',
+                  color: '#e4e4e7',
+                  border: '1px solid #3f3f46',
+                  borderRadius: 3,
+                  padding: '1px 4px',
+                  fontSize: 9.5,
+                }}
+                title="AI Privacy & Billing Mode"
+              >
+                <option value="local_only">Local Only</option>
+                <option value="free_cloud">Free Cloud</option>
+                <option value="advanced_cloud">Advanced Cloud (Trial)</option>
+              </select>
+            )}
           </div>
         )}
 
@@ -298,6 +443,25 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
           </div>
         )}
 
+        {answerMsg && (
+          <div
+            data-testid="conversational-answer"
+            style={{
+              marginTop: 8,
+              padding: '6px 8px',
+              backgroundColor: 'rgba(34,197,94,0.12)',
+              border: '1px solid #22c55e',
+              borderRadius: 4,
+              fontSize: 10,
+              color: '#bbf7d0',
+              lineHeight: 1.45,
+            }}
+          >
+            <strong style={{ display: 'block', marginBottom: 2, color: '#86efac' }}>Visual Analysis:</strong>
+            <span>{answerMsg}</span>
+          </div>
+        )}
+
         {errorMsg && (
           <div
             style={{
@@ -348,6 +512,13 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
           </div>
 
           {renderSubOperations(pendingOp)}
+          {(!pendingOp.conversational.subOperations || pendingOp.conversational.subOperations.length === 0) &&
+            renderParamSliders(
+              pendingOp.id,
+              pendingOp.conversational.adjustments,
+              pendingOp.conversational.effects,
+              pendingOp.conversational.lighting
+            )}
 
           <div style={{ marginBottom: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#d4d4d8', marginBottom: 2 }}>
@@ -477,6 +648,13 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
               </div>
 
               {renderSubOperations(op)}
+              {(!op.conversational.subOperations || op.conversational.subOperations.length === 0) &&
+                renderParamSliders(
+                  op.id,
+                  op.conversational.adjustments,
+                  op.conversational.effects,
+                  op.conversational.lighting
+                )}
 
               <div style={{ marginBottom: 6 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#a1a1aa' }}>

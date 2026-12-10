@@ -16,6 +16,7 @@ import {
   ZoomIn,
   ArrowLeftRight,
   Sparkles,
+  Type,
 } from 'lucide-react';
 import { ToolId } from '../engine/types';
 
@@ -42,6 +43,7 @@ const TOOLS: { id: ToolId; label: string; shortcut: string; icon: React.ReactNod
   { id: 'brush', label: 'Brush Tool', shortcut: 'B', icon: <Paintbrush size={16} /> },
   { id: 'eraser', label: 'Eraser Tool', shortcut: 'E', icon: <Eraser size={16} /> },
   { id: 'mask-brush', label: 'Mask Brush (Paint on Mask)', shortcut: 'K', icon: <ScanEye size={16} /> },
+  { id: 'text', label: 'Text Tool', shortcut: 'T', icon: <Type size={16} /> },
   { id: 'crop', label: 'Crop Tool', shortcut: 'C', icon: <Crop size={16} /> },
   { id: 'eyedropper', label: 'Eyedropper', shortcut: 'I', icon: <Pipette size={16} /> },
   { id: 'hand', label: 'Hand Tool (Pan)', shortcut: 'H', icon: <Hand size={16} /> },

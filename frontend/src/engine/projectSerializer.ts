@@ -47,6 +47,12 @@ export interface SerializedLayer {
   y: number;
   width: number;
   height: number;
+  rotation?: number;
+  scaleX?: number;
+  scaleY?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  text?: Layer['text'];
   adjustments: Layer['adjustments'];
   parentId: string | null;
   expanded?: boolean;
@@ -130,6 +136,12 @@ export function serializeDocument(doc: DocumentTab): SerializedDocument {
       y: l.y,
       width: l.width,
       height: l.height,
+      rotation: l.rotation,
+      scaleX: l.scaleX,
+      scaleY: l.scaleY,
+      flipX: l.flipX,
+      flipY: l.flipY,
+      text: l.text ? { ...l.text } : undefined,
       adjustments: l.adjustments,
       parentId: l.parentId,
       expanded: l.expanded,
@@ -236,6 +248,12 @@ export async function deserializeDocument(
       y: sl.y,
       width: sl.width,
       height: sl.height,
+      rotation: sl.rotation,
+      scaleX: sl.scaleX,
+      scaleY: sl.scaleY,
+      flipX: sl.flipX,
+      flipY: sl.flipY,
+      text: sl.text ? { ...sl.text } : undefined,
       adjustments: { ...DEFAULT_ADJUSTMENTS, ...sl.adjustments },
       parentId: sl.parentId,
       expanded: sl.expanded,

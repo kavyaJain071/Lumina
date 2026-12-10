@@ -6,6 +6,8 @@ from typing import Any
 
 import torch
 from app.config import detect_device
+from app.services.cloud_reasoning import try_cloud_reasoning
+from app.services.provider_manager import provider_manager
 
 SLM_ENABLED = os.environ.get("SLM_ENABLED", "false").lower() in ("1", "true", "yes")
 SLM_PROVIDER = os.environ.get("SLM_PROVIDER", "transformers")  # "transformers" | "ollama"
@@ -86,9 +88,15 @@ def validate_slm_plan(raw_obj: Any) -> dict | None:
 
         clamped_params: dict[str, float] = {}
         for k, v in raw_params.items():
-            if k in PARAM_BOUNDS and isinstance(v, (int, float)):
+            if k in PARAM_BOUNDS and isinstance(v, (int, float)) and not isinstance(v, bool):
                 lo, hi = PARAM_BOUNDS[k]
-                clamped_params[k] = round(max(lo, min(hi, float(v))), 2)
+                val = round(max(lo, min(hi, float(v))), 2)
+                if abs(val) > 1e-6:
+                    clamped_params[k] = val
+
+        # Never accept an editing operation with empty/zero parameters
+        if not clamped_params:
+            continue
 
         raw_exclude = item.get("exclude")
         if isinstance(raw_exclude, list):
@@ -145,7 +153,39 @@ class SlmService:
                 self._model.eval()
             return self._model, self._tokenizer
 
-    def parse_intent(self, command: str) -> dict:
+    def parse_intent(self, command: str, visual_context: dict | None = None) -> dict:
+        ctx_line = ""
+        if isinstance(visual_context, dict) and visual_context:
+            scene_summary = visual_context.get("scene_summary", "")
+            lighting = visual_context.get("lighting", {})
+            subjects = visual_context.get("subjects", [])
+            subj_desc = ", ".join(
+                f"{s.get('type', 'subject')}({s.get('position_label', 'center')})"
+                for s in (subjects[:3] if isinstance(subjects, list) else [])
+            )
+            ctx_line = (
+                f"\nImage context: {scene_summary}. "
+                f"Subjects: {subj_desc or 'none detected'}. "
+                f"Lighting: {json.dumps(lighting) if lighting else 'unknown'}."
+            )
+
+        system_prompt = (
+            "Convert the photo editing command into strict JSON with keys: "
+            "'summary' (string) and 'operations' (non-empty list of {operationType, region, exclude, parameters, label}). "
+            f"Allowed operationType: {sorted(ALLOWED_OPERATIONS)}. "
+            f"Allowed region: {sorted(ALLOWED_REGIONS)}. "
+            "Every operation MUST include at least one non-zero numeric parameter in 'parameters' "
+            "(e.g. exposure: -2..2, brightness/contrast/temperature/tint/saturation/vibrance/highlights/shadows: -100..100, blur: 0..25, sharpen/rain: 0..100). "
+            'Example: {"summary":"Warm sky and brighten subject","operations":[{"operationType":"temperature","region":"sky","exclude":null,"parameters":{"temperature":22},"label":"Warm sky"},{"operationType":"exposure","region":"subject","exclude":"background","parameters":{"exposure":0.35},"label":"Brighten subject"}]}. '
+            "Output ONLY valid JSON."
+            f"{ctx_line}"
+        )
+
+        # Try eligible free-tier cloud reasoning first if not in local_only mode
+        cloud_res = try_cloud_reasoning(command, system_prompt, validate_slm_plan)
+        if cloud_res:
+            return cloud_res
+
         if not SLM_ENABLED:
             return {
                 "usedSlm": False,
@@ -153,14 +193,6 @@ class SlmService:
                 "reason": "SLM_ENABLED is false; using deterministic rule-based planner.",
                 **self.status(),
             }
-
-        system_prompt = (
-            "Convert the photo editing command into strict JSON with keys: "
-            "'summary' (string) and 'operations' (list of {operationType, region, exclude, parameters, label}). "
-            f"Allowed operationType: {sorted(ALLOWED_OPERATIONS)}. "
-            f"Allowed region: {sorted(ALLOWED_REGIONS)}. "
-            "Output ONLY valid JSON."
-        )
 
         if SLM_PROVIDER == "ollama":
             import urllib.request
@@ -203,9 +235,11 @@ class SlmService:
         if not validated:
             return {"usedSlm": False, "fallbackRequired": True, "reason": "SLM plan failed schema validation."}
 
+        provider_manager.record_usage("local", SLM_MODEL_ID, "local")
         return {
             "usedSlm": True,
             "fallbackRequired": False,
+            "executionScope": "local",
             "modelId": SLM_MODEL_ID,
             "provider": SLM_PROVIDER,
             "plan": validated,

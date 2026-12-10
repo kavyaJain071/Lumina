@@ -12,6 +12,7 @@ export type ToolId =
   | 'brush'
   | 'eraser'
   | 'mask-brush'
+  | 'text'
   | 'crop'
   | 'eyedropper'
   | 'hand'
@@ -103,7 +104,25 @@ export interface LayerMask {
   canvas: HTMLCanvasElement;
 }
 
-export type LayerType = 'raster' | 'adjustment' | 'group';
+export type LayerType = 'raster' | 'adjustment' | 'group' | 'text';
+
+export interface TextLayerData {
+  content: string;
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: 'normal' | 'bold';
+  fontStyle: 'normal' | 'italic';
+  underline?: boolean;
+  align: 'left' | 'center' | 'right';
+  color: string;
+  lineHeight: number;
+  letterSpacing: number;
+  strokeColor?: string;
+  strokeWidth?: number;
+  shadowBlur?: number;
+  shadowColor?: string;
+  backgroundColor?: string;
+}
 
 export interface Layer {
   id: string;
@@ -118,7 +137,13 @@ export interface Layer {
   y: number;
   width: number;
   height: number;
+  rotation?: number; // degrees
+  scaleX?: number;
+  scaleY?: number;
+  flipX?: boolean;
+  flipY?: boolean;
   canvas?: HTMLCanvasElement;
+  text?: TextLayerData;
   adjustments: BasicAdjustments;
   mask?: LayerMask;
   parentId: string | null;

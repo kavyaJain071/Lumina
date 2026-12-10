@@ -11,7 +11,7 @@ import {
   renderSelectionOverlay,
 } from '../engine/selection';
 import { segmentWithSam } from '../engine/smartRemove';
-import { BrushSettings, DocumentTab, Point, SelectionMode, ToolId } from '../engine/types';
+import { BrushSettings, DocumentTab, Layer, Point, SelectionMode, ToolId } from '../engine/types';
 import {
   clientToImagePoint,
   isEditableElement,
@@ -47,6 +47,9 @@ interface CanvasViewportProps {
   onSmartRemoveSegmentStart?: () => AbortSignal;
   onSmartRemoveSegmentError?: (errMsg: string) => void;
   onSmartRemoveSegmented?: (confidence: number, method: string, rawMask?: Uint8Array) => void;
+  maintainAspectRatio?: boolean;
+  onCreateTextAt?: (pt: Point) => void;
+  onEditTextLayer?: (layer: Layer) => void;
 }
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
@@ -71,6 +74,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onSmartRemoveSegmentStart,
   onSmartRemoveSegmentError,
   onSmartRemoveSegmented,
+  maintainAspectRatio = true,
+  onCreateTextAt,
+  onEditTextLayer,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mainCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -78,8 +84,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const [interactionMode, setInteractionMode] = useState<
-    'idle' | 'pan' | 'move-layer' | 'brush' | 'select-drag' | 'crop'
+    'idle' | 'pan' | 'move-layer' | 'transform-handle' | 'rotate-handle' | 'brush' | 'select-drag' | 'crop'
   >('idle');
+  const transformDragRef = useRef<{
+    handle: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate';
+    startPt: Point;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+    origRot: number;
+  } | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [dragStart, setDragStart] = useState<Point | null>(null);
   const [dragCurrent, setDragCurrent] = useState<Point | null>(null);
@@ -343,6 +358,60 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         ctx.restore();
       }
 
+      // 4b. Transform handles for active layer when Move tool is selected
+      if (activeTool === 'move') {
+        const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (activeLayer && !activeLayer.locked && (activeLayer.type === 'raster' || activeLayer.type === 'text')) {
+          const lx = activeLayer.x;
+          const ly = activeLayer.y;
+          const lw = Math.max(1, activeLayer.width);
+          const lh = Math.max(1, activeLayer.height);
+          const cx = lx + lw / 2;
+          const cy = ly + lh / 2;
+          const rad = ((activeLayer.rotation ?? 0) * Math.PI) / 180;
+          const hs = 7 / doc.zoom;
+          const rotOffset = 22 / doc.zoom;
+
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(rad);
+          ctx.strokeStyle = '#3b82f6';
+          ctx.lineWidth = 1.5 / doc.zoom;
+          ctx.strokeRect(-lw / 2, -lh / 2, lw, lh);
+
+          // Line to rotation handle
+          ctx.beginPath();
+          ctx.moveTo(0, -lh / 2);
+          ctx.lineTo(0, -lh / 2 - rotOffset);
+          ctx.stroke();
+
+          // 8 resize handles
+          const pts: [number, number][] = [
+            [-lw / 2, -lh / 2],
+            [0, -lh / 2],
+            [lw / 2, -lh / 2],
+            [lw / 2, 0],
+            [lw / 2, lh / 2],
+            [0, lh / 2],
+            [-lw / 2, lh / 2],
+            [-lw / 2, 0],
+          ];
+          for (const [hx, hy] of pts) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
+            ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
+          }
+
+          // Rotation handle circle
+          ctx.beginPath();
+          ctx.arc(0, -lh / 2 - rotOffset, hs * 0.65, 0, Math.PI * 2);
+          ctx.fillStyle = '#60a5fa';
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       // 5. Brush cursor preview
       if (
         cursorDocPos &&
@@ -439,7 +508,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         paintBrushDab(target, p.x, p.y, brush, { selection: doc.selection });
       }
       lastBrushPtRef.current = pt;
-      onUpdateDoc((d) => ({ ...d }));
+      onUpdateDoc((d) => ({ ...d, layers: [...d.layers] }));
       return;
     }
 
@@ -459,7 +528,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       });
     }
     lastBrushPtRef.current = pt;
-    onUpdateDoc((d) => ({ ...d }));
+    onUpdateDoc((d) => ({ ...d, layers: [...d.layers] }));
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -558,10 +627,77 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
+    if (activeTool === 'text') {
+      const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId);
+      if (
+        e.detail === 2 &&
+        activeLayer?.type === 'text' &&
+        pt.x >= activeLayer.x &&
+        pt.x <= activeLayer.x + activeLayer.width &&
+        pt.y >= activeLayer.y &&
+        pt.y <= activeLayer.y + activeLayer.height
+      ) {
+        onEditTextLayer?.(activeLayer);
+        return;
+      }
+      onCreateTextAt?.(pt);
+      return;
+    }
+
     if (activeTool === 'move') {
       const activeLayer = doc.layers.find((l) => l.id === doc.activeLayerId);
       if (activeLayer && !activeLayer.locked) {
+        if (
+          e.detail === 2 &&
+          activeLayer.type === 'text' &&
+          pt.x >= activeLayer.x &&
+          pt.x <= activeLayer.x + activeLayer.width &&
+          pt.y >= activeLayer.y &&
+          pt.y <= activeLayer.y + activeLayer.height
+        ) {
+          onEditTextLayer?.(activeLayer);
+          return;
+        }
         e.currentTarget.setPointerCapture?.(e.pointerId);
+
+        const lw = Math.max(1, activeLayer.width);
+        const lh = Math.max(1, activeLayer.height);
+        const cx = activeLayer.x + lw / 2;
+        const cy = activeLayer.y + lh / 2;
+        const rad = ((activeLayer.rotation ?? 0) * Math.PI) / 180;
+        const cos = Math.cos(-rad);
+        const sin = Math.sin(-rad);
+        const rx = (pt.x - cx) * cos - (pt.y - cy) * sin;
+        const ry = (pt.x - cx) * sin + (pt.y - cy) * cos;
+        const hitR = 11 / doc.zoom;
+        const rotOffset = 22 / doc.zoom;
+
+        const handlePositions: Array<['nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate', number, number]> = [
+          ['rotate', 0, -lh / 2 - rotOffset],
+          ['nw', -lw / 2, -lh / 2],
+          ['n', 0, -lh / 2],
+          ['ne', lw / 2, -lh / 2],
+          ['e', lw / 2, 0],
+          ['se', lw / 2, lh / 2],
+          ['s', 0, lh / 2],
+          ['sw', -lw / 2, lh / 2],
+          ['w', -lw / 2, 0],
+        ];
+        const hit = handlePositions.find(([, hx, hy]) => Math.hypot(rx - hx, ry - hy) <= hitR);
+        if (hit) {
+          transformDragRef.current = {
+            handle: hit[0],
+            startPt: pt,
+            origX: activeLayer.x,
+            origY: activeLayer.y,
+            origW: lw,
+            origH: lh,
+            origRot: activeLayer.rotation ?? 0,
+          };
+          setInteractionMode(hit[0] === 'rotate' ? 'rotate-handle' : 'transform-handle');
+          return;
+        }
+
         layerOriginRef.current = { x: pt.x, y: pt.y, lx: activeLayer.x, ly: activeLayer.y };
         setInteractionMode('move-layer');
       }
@@ -629,6 +765,73 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
+    if (interactionMode === 'rotate-handle' && transformDragRef.current) {
+      const { origX, origY, origW, origH } = transformDragRef.current;
+      const cx = origX + origW / 2;
+      const cy = origY + origH / 2;
+      const deg = ((Math.atan2(pt.y - cy, pt.x - cx) * 180) / Math.PI + 90 + 360) % 360;
+      const snappedDeg = e.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg);
+      onUpdateDoc((d) => ({
+        ...d,
+        layers: d.layers.map((l) => (l.id === d.activeLayerId ? { ...l, rotation: snappedDeg } : l)),
+      }));
+      return;
+    }
+
+    if (interactionMode === 'transform-handle' && transformDragRef.current) {
+      const { handle, startPt, origX, origY, origW, origH } = transformDragRef.current;
+      const dx = pt.x - startPt.x;
+      const dy = pt.y - startPt.y;
+      const keepRatio = e.shiftKey ? !maintainAspectRatio : maintainAspectRatio;
+      const ratio = origW / Math.max(1, origH);
+
+      let nx = origX;
+      let ny = origY;
+      let nw = origW;
+      let nh = origH;
+
+      if (handle.includes('e')) nw = Math.max(12, Math.round(origW + dx));
+      if (handle.includes('s')) nh = Math.max(12, Math.round(origH + dy));
+      if (handle.includes('w')) {
+        nw = Math.max(12, Math.round(origW - dx));
+        nx = Math.round(origX + (origW - nw));
+      }
+      if (handle.includes('n')) {
+        nh = Math.max(12, Math.round(origH - dy));
+        ny = Math.round(origY + (origH - nh));
+      }
+
+      const isCorner = handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw';
+      if (isCorner && keepRatio) {
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          nh = Math.max(12, Math.round(nw / ratio));
+          if (handle.includes('n')) ny = Math.round(origY + (origH - nh));
+        } else {
+          nw = Math.max(12, Math.round(nh * ratio));
+          if (handle.includes('w')) nx = Math.round(origX + (origW - nw));
+        }
+      }
+
+      onUpdateDoc((d) => ({
+        ...d,
+        layers: d.layers.map((l) => {
+          if (l.id !== d.activeLayerId) return l;
+          const baseW = l.canvas?.width || origW;
+          const baseH = l.canvas?.height || origH;
+          return {
+            ...l,
+            x: nx,
+            y: ny,
+            width: nw,
+            height: nh,
+            scaleX: Number((nw / baseW).toFixed(3)),
+            scaleY: Number((nh / baseH).toFixed(3)),
+          };
+        }),
+      }));
+      return;
+    }
+
     if (interactionMode === 'move-layer' && layerOriginRef.current) {
       const dx = pt.x - layerOriginRef.current.x;
       const dy = pt.y - layerOriginRef.current.y;
@@ -687,6 +890,18 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (prevMode === 'pan' && panOriginRef.current) {
       panOriginRef.current = null;
+      return;
+    }
+
+    if (prevMode === 'transform-handle' && transformDragRef.current) {
+      transformDragRef.current = null;
+      onUpdateDoc((d) => d, 'Transform Layer');
+      return;
+    }
+
+    if (prevMode === 'rotate-handle' && transformDragRef.current) {
+      transformDragRef.current = null;
+      onUpdateDoc((d) => d, 'Rotate Layer');
       return;
     }
 

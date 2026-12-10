@@ -60,6 +60,10 @@ input[type='range'] {
   }
 }
 
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
 .lumina-workspace {
   display: flex;
   flex: 1;

@@ -27,6 +27,104 @@ export function getLayerStateSignature(doc: DocumentTab, layerId: string): strin
  * Returns a working canvas for `layer` with all committed, enabled AI operations
  * (such as Smart Remove inpainting patches and prior conversational edits) applied.
  */
+function drawTransformedRaster(ctx: CanvasRenderingContext2D, layer: Layer): void {
+  if (!layer.canvas) return;
+  const w = layer.width || layer.canvas.width;
+  const h = layer.height || layer.canvas.height;
+  const rot = ((layer.rotation ?? 0) * Math.PI) / 180;
+  const sx = layer.flipX ? -1 : 1;
+  const sy = layer.flipY ? -1 : 1;
+
+  if (rot === 0 && sx === 1 && sy === 1 && w === layer.canvas.width && h === layer.canvas.height) {
+    ctx.drawImage(layer.canvas, layer.x, layer.y);
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(layer.x + w / 2, layer.y + h / 2);
+  if (rot !== 0) ctx.rotate(rot);
+  if (sx !== 1 || sy !== 1) ctx.scale(sx, sy);
+  ctx.drawImage(layer.canvas, -w / 2, -h / 2, w, h);
+  ctx.restore();
+}
+
+function drawTextLayer(ctx: CanvasRenderingContext2D, layer: Layer): void {
+  const t = layer.text;
+  if (!t) return;
+  const w = Math.max(20, layer.width || 240);
+  const h = Math.max(20, layer.height || 60);
+  const rot = ((layer.rotation ?? 0) * Math.PI) / 180;
+  const sx = layer.flipX ? -1 : 1;
+  const sy = layer.flipY ? -1 : 1;
+
+  ctx.save();
+  ctx.translate(layer.x + w / 2, layer.y + h / 2);
+  if (rot !== 0) ctx.rotate(rot);
+  if (sx !== 1 || sy !== 1) ctx.scale(sx, sy);
+  ctx.translate(-w / 2, -h / 2);
+
+  if (t.backgroundColor && t.backgroundColor !== 'transparent') {
+    ctx.fillStyle = t.backgroundColor;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  const stylePrefix = `${t.fontStyle === 'italic' ? 'italic ' : ''}${t.fontWeight === 'bold' ? 'bold ' : ''}`;
+  ctx.font = `${stylePrefix}${t.fontSize}px ${t.fontFamily}`;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = t.align;
+  if (t.shadowBlur && t.shadowBlur > 0) {
+    ctx.shadowBlur = t.shadowBlur;
+    ctx.shadowColor = t.shadowColor || 'rgba(0,0,0,0.65)';
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+  }
+
+  const lines = (t.content || '').split('\n');
+  const lineH = Math.max(12, t.fontSize * (t.lineHeight || 1.2));
+  const xAnchor = t.align === 'center' ? w / 2 : t.align === 'right' ? w - 4 : 4;
+
+  lines.forEach((line, idx) => {
+    const py = 4 + idx * lineH;
+    if (t.letterSpacing && Math.abs(t.letterSpacing) > 0.1) {
+      let curX = xAnchor;
+      if (t.align !== 'left') {
+        const totalW =
+          ctx.measureText(line).width + Math.max(0, line.length - 1) * t.letterSpacing;
+        curX = t.align === 'center' ? (w - totalW) / 2 : w - 4 - totalW;
+      }
+      ctx.textAlign = 'left';
+      for (const ch of line) {
+        if (t.strokeWidth && t.strokeWidth > 0) {
+          ctx.lineWidth = t.strokeWidth;
+          ctx.strokeStyle = t.strokeColor || '#000000';
+          ctx.strokeText(ch, curX, py);
+        }
+        ctx.fillStyle = t.color;
+        ctx.fillText(ch, curX, py);
+        curX += ctx.measureText(ch).width + t.letterSpacing;
+      }
+      ctx.textAlign = t.align;
+    } else {
+      if (t.strokeWidth && t.strokeWidth > 0) {
+        ctx.lineWidth = t.strokeWidth;
+        ctx.strokeStyle = t.strokeColor || '#000000';
+        ctx.strokeText(line, xAnchor, py);
+      }
+      ctx.fillStyle = t.color;
+      ctx.fillText(line, xAnchor, py);
+    }
+
+    if (t.underline && line.length > 0) {
+      const mW = ctx.measureText(line).width + Math.max(0, line.length - 1) * (t.letterSpacing || 0);
+      const ux = t.align === 'center' ? w / 2 - mW / 2 : t.align === 'right' ? w - 4 - mW : 4;
+      ctx.fillStyle = t.color;
+      ctx.fillRect(ux, py + t.fontSize + 1, mW, Math.max(1, Math.round(t.fontSize / 16)));
+    }
+  });
+
+  ctx.restore();
+}
+
 export function getWorkingLayerCanvas(doc: DocumentTab, layer: Layer): HTMLCanvasElement {
   const w = doc.width;
   const h = doc.height;
@@ -36,7 +134,7 @@ export function getWorkingLayerCanvas(doc: DocumentTab, layer: Layer): HTMLCanva
   const ctx = out.getContext('2d')!;
   if (!layer.canvas) return out;
 
-  ctx.drawImage(layer.canvas, layer.x, layer.y);
+  drawTransformedRaster(ctx, layer);
 
   for (const op of doc.aiOperations ?? []) {
     if (!op.enabled || op.conversational?.isPreview || op.targetLayerId !== layer.id) continue;
@@ -110,6 +208,17 @@ export function generateLayerThumbnail(layer: Layer): string {
     return thumb.toDataURL();
   }
 
+  if (layer.type === 'text') {
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(0, 0, 48, 48);
+    ctx.fillStyle = layer.text?.color || '#ffffff';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('T', 24, 25);
+    return thumb.toDataURL();
+  }
+
   if (layer.canvas) {
     const scale = Math.min(48 / layer.canvas.width, 48 / layer.canvas.height);
     const w = layer.canvas.width * scale;
@@ -178,10 +287,14 @@ export function compositeDocument(
       continue;
     }
 
-    if (!layer.canvas) continue;
-
-    sctx.clearRect(0, 0, width, height);
-    sctx.drawImage(layer.canvas, layer.x, layer.y);
+    if (layer.type === 'text') {
+      sctx.clearRect(0, 0, width, height);
+      drawTextLayer(sctx, layer);
+    } else {
+      if (!layer.canvas) continue;
+      sctx.clearRect(0, 0, width, height);
+      drawTransformedRaster(sctx, layer);
+    }
 
     // Non-destructive AI Edit Operations (Smart Remove & Conversational Relighting/Adjustments)
     if (!options.skipAdjustments && doc.aiOperations?.length) {

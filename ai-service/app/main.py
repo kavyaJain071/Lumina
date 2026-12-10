@@ -11,6 +11,9 @@ from app.services.model_manager import model_manager
 from app.services.preprocessing import decode_base64_image, decode_base64_mask
 from app.services.segmentation_service import segmentation_service
 from app.services.slm_service import slm_service
+from app.services.gemini_vision import gemini_vision_status
+from app.services.provider_manager import provider_manager
+from app.services.vision_service import vision_service
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +60,22 @@ class InpaintRequest(BaseModel):
     maskBase64: str
     dilation: int = Field(default=2, ge=-10, le=20)
     feather: int = Field(default=2, ge=0, le=20)
+    explicitPaidApproval: bool = False
+    preferredProvider: str = "auto"
+
+
+class ProviderModeRequest(BaseModel):
+    mode: str
 
 
 class ParseIntentRequest(BaseModel):
     command: str
+    visualContext: dict | None = None
+
+
+class AnalyzeImageRequest(BaseModel):
+    imageBase64: str
+    documentId: str | None = None
 
 # ---------------------------------------------------------------------------
 # Helper semaphore to limit concurrent jobs
@@ -106,11 +121,44 @@ def slm_status():
     return slm_service.status()
 
 
+@app.get("/vision/status")
+def vision_status():
+    return gemini_vision_status()
+
+
+@app.get("/providers/status")
+def providers_status():
+    return provider_manager.status()
+
+
+@app.post("/providers/mode")
+def set_providers_mode(req: ProviderModeRequest):
+    try:
+        return provider_manager.set_mode(req.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/analyze-image")
+async def analyze_image_endpoint(req: AnalyzeImageRequest):
+    try:
+        img = decode_base64_image(req.imageBase64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid image: {exc}") from exc
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(vision_service.analyze, img, req.documentId),
+            timeout=30.0,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Image analysis failed: {exc}") from exc
+
+
 @app.post("/parse-intent")
 async def parse_intent_endpoint(req: ParseIntentRequest):
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(slm_service.parse_intent, req.command),
+            asyncio.to_thread(slm_service.parse_intent, req.command, req.visualContext),
             timeout=60.0,
         )
     except asyncio.TimeoutError:
@@ -153,7 +201,15 @@ async def inpaint_endpoint(req: InpaintRequest):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid image or mask: {exc}") from exc
     try:
-        return await run_inference(inpainting_service.inpaint, img, mask, req.dilation, req.feather)
+        return await run_inference(
+            inpainting_service.inpaint,
+            img,
+            mask,
+            req.dilation,
+            req.feather,
+            req.explicitPaidApproval,
+            req.preferredProvider,
+        )
     except asyncio.TimeoutError as exc:
         raise HTTPException(status_code=504, detail="LaMa inpainting timed out") from exc
     except ValueError as exc:
