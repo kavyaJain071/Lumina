@@ -2,14 +2,23 @@ import base64
 import asyncio
 from threading import Event
 import io
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+import httpx
 import pytest
 import numpy as np
+import torch
 from PIL import Image, ImageDraw
 from fastapi.testclient import TestClient
 from app.main import app
+from app.services import gemini_vision, sdxl_inpainting
+from app.services.inpainting_service import inpainting_service
 from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
 from app.services.preprocessing import decode_base64_image, decode_base64_mask, hash_image
+from app.services.provider_manager import ProviderManager
+from app.services.vision_service import VisionService
 from app import main
 
 
@@ -69,6 +78,24 @@ def _mask_to_b64(mask: np.ndarray) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _assert_patch_preserves_unmasked_pixels(data, img, effective_mask):
+    patch = Image.open(io.BytesIO(base64.b64decode(data["patchPngBase64"]))).convert("RGBA")
+    region = data["region"]
+    assert patch.size == (region["width"], region["height"])
+    full_patch = Image.new("RGBA", img.size)
+    full_patch.paste(patch, (region["x"], region["y"]))
+    np.testing.assert_array_equal(np.asarray(full_patch)[:, :, 3], effective_mask)
+
+    original = img.convert("RGBA")
+    png = io.BytesIO()
+    Image.alpha_composite(original, full_patch).save(png, format="PNG")
+    exported = np.asarray(Image.open(png))
+    outside_mask = effective_mask == 0
+    assert outside_mask.any()
+    np.testing.assert_array_equal(exported[outside_mask], np.asarray(original)[outside_mask])
+    return patch
+
+
 def test_health_and_validation():
     res = client.get("/health")
     assert res.status_code == 200
@@ -80,6 +107,58 @@ def test_health_and_validation():
     for prompt in [{"points": [[1]]}, {"points": [[2, 2]], "labels": []}, {"box": [3, 3, 1, 1]}]:
         assert client.post("/segment", json={"imageBase64": image, **prompt}).status_code == 400
     assert client.post("/inpaint", json={"imageBase64": image, "maskBase64": image, "feather": -1}).status_code == 422
+    assert client.post("/inpaint", json={"imageBase64": image, "maskBase64": image, "mode": "invalid"}).status_code == 422
+
+
+def test_vision_cloud_fallback_and_local_mode_on_same_image(monkeypatch):
+    key = "fixture-api-key"
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    manager = ProviderManager()
+    manager.set_mode("free_cloud")
+    monkeypatch.setattr(main, "provider_manager", manager)
+    monkeypatch.setattr(main, "vision_service", VisionService())
+    monkeypatch.setattr("app.services.vision_service.provider_manager", manager)
+    monkeypatch.setattr(gemini_vision, "provider_manager", manager)
+    monkeypatch.setattr(gemini_vision, "GEMINI_VISION_ENABLED", True)
+    monkeypatch.setattr(gemini_vision, "GEMINI_API_KEY", key)
+    requests = []
+
+    def handle_request(request):
+        requests.append(request)
+        assert request.headers["x-goog-api-key"] == key
+        assert key not in str(request.url)
+        if len(requests) == 1:
+            raise httpx.ReadTimeout(f"Unsafe diagnostic {key}", request=request)
+        if len(requests) == 2:
+            return httpx.Response(429)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+            {"text": '{"scene_summary": "A red rectangle against a blue field"}'}
+        ]}}]})
+
+    transport = httpx.MockTransport(handle_request)
+    monkeypatch.setattr(gemini_vision, "httpx", SimpleNamespace(
+        Client=lambda **kwargs: httpx.Client(transport=transport, **kwargs),
+    ))
+    image, _ = _make_test_scene()
+    body = {"imageBase64": _img_to_b64(image)}
+
+    for expected_error in ("ReadTimeout", "HTTP 429"):
+        fallback = client.post("/analyze-image", json=body).json()
+        assert fallback["visionProvider"] == "local-opencv"
+        status = client.get("/providers/status").json()
+        assert status["providers"]["gemini"]["lastError"] == expected_error
+        assert status["lastExecution"]["fallbackUsed"] is True
+
+    cloud = client.post("/analyze-image", json=body).json()
+    assert cloud["visionProvider"].startswith("gemini+opencv")
+    assert client.get("/providers/status").json()["lastExecution"]["provider"] == "gemini"
+    assert client.post("/analyze-image", json=body).json()["cacheHit"] is True
+    assert client.post("/providers/mode", json={"mode": "local_only"}).status_code == 200
+    assert client.get("/vision/status").json()["active"] is False
+    assert client.post("/analyze-image", json=body).json()["visionProvider"] == "local-opencv"
+    fresh_image = {"imageBase64": _img_to_b64(Image.new("RGB", (64, 64), "green"))}
+    assert client.post("/analyze-image", json=fresh_image).json()["visionProvider"] == "local-opencv"
+    assert len(requests) == 3
 
 
 def test_real_sam_segmentation_point_box_and_cache():
@@ -131,38 +210,99 @@ def test_real_lama_inpainting_and_unmasked_preservation():
     )
     assert res.status_code == 200, res.text
     data = res.json()
+    assert data["route"] == "lama"
     assert "lama" in data["modelUsed"].lower()
     assert data["isGenerative"] is True
     assert model_manager.readiness()["lamaLoaded"] is True
 
-    patch_bytes = base64.b64decode(data["patchPngBase64"])
-    patch = Image.open(io.BytesIO(patch_bytes)).convert("RGBA")
-    arr = np.array(patch)
-
-    # Verify patch dimensions match returned region
-    assert patch.width == data["region"]["width"]
-    assert patch.height == data["region"]["height"]
-
-    y, x = data["region"]["y"], data["region"]["x"]
     expected_mask, _ = prepare_mask(mask, dilation=2, feather=2)
-    full_patch = Image.new("RGBA", img.size)
-    full_patch.paste(patch, (x, y))
-    np.testing.assert_array_equal(np.asarray(full_patch)[:, :, 3], expected_mask)
-
-    original = img.convert("RGBA")
-    composited = Image.alpha_composite(original, full_patch)
-    png = io.BytesIO()
-    composited.save(png, format="PNG")
-    exported = np.asarray(Image.open(png))
-    outside_mask = expected_mask == 0
-    assert outside_mask.any()
-    np.testing.assert_array_equal(exported[outside_mask], np.asarray(original)[outside_mask])
+    patch = _assert_patch_preserves_unmasked_pixels(data, img, expected_mask)
+    arr = np.array(patch)
 
     # Inside mask center: alpha > 200 and reconstructed toward blue background (B > R)
     cy = patch.height // 2
     cx = patch.width // 2
     assert arr[cy, cx, 3] > 200
     assert int(arr[cy, cx, 2]) > int(arr[cy, cx, 0])
+
+
+def test_quality_inpainting_uses_sdxl_and_preserves_patch(monkeypatch):
+    img, mask = _make_test_scene(640, 480)
+    model = sdxl_inpainting.SdxlInpainting()
+    monkeypatch.setattr("app.services.inpainting_service.sdxl_inpainting", model)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    def generate(**kwargs):
+        assert kwargs["generator"].initial_seed() == 123
+        assert set(kwargs["mask_image"].getdata()) == {0, 255}
+        assert kwargs["num_inference_steps"] == 6
+        assert kwargs["callback_on_step_end"](None, 0, None, {}) == {}
+        return SimpleNamespace(images=[Image.new("RGB", kwargs["image"].size, (35, 110, 195))])
+
+    pipeline = Mock(side_effect=generate)
+    load_pipeline = Mock(return_value=pipeline)
+    monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace(
+        LCMScheduler=SimpleNamespace(from_config=Mock()),
+        StableDiffusionXLInpaintPipeline=SimpleNamespace(from_pretrained=load_pipeline),
+    ))
+    response = client.post("/inpaint", json={
+        "imageBase64": _img_to_b64(img), "maskBase64": _mask_to_b64(mask), "mode": "quality", "seed": 123,
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["route"] == "sdxl"
+    assert result["device"] == "cuda"
+    assert result["inferenceSteps"] == 6
+    load_pipeline.assert_called_once_with(
+        sdxl_inpainting.SDXL_MODEL_ID, torch_dtype=torch.float16, variant="fp16",
+        use_safetensors=True, local_files_only=True,
+    )
+    pipeline.load_lora_weights.assert_called_once_with(
+        sdxl_inpainting.SDXL_LORA_ID, weight_name="pytorch_lora_weights.safetensors",
+        use_safetensors=True, local_files_only=True,
+    )
+    pipeline.enable_model_cpu_offload.assert_called_once()
+    assert pipeline.call_count == 1
+    assert result["inferenceResolution"]["width"] == pipeline.call_args.kwargs["width"]
+    assert result["region"]["width"] < img.width
+    effective_mask, _ = prepare_mask(mask, dilation=2, feather=2)
+    _assert_patch_preserves_unmasked_pixels(result, img, effective_mask)
+
+
+@pytest.mark.parametrize("failure, reason", [
+    ("unavailable", "SDXL requires CUDA"),
+    ("deadline", "SDXL timed out"),
+    ("memory", "SDXL ran out of GPU memory"),
+])
+def test_quality_inpainting_falls_back_once(monkeypatch, failure, reason):
+    img, mask = _make_test_scene()
+    model = sdxl_inpainting.SdxlInpainting()
+    monkeypatch.setattr("app.services.inpainting_service.sdxl_inpainting", model)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: failure != "unavailable")
+    fallback_calls = []
+
+    def pipeline(**kwargs):
+        if failure == "memory":
+            raise torch.cuda.OutOfMemoryError("fixture")
+        monkeypatch.setattr(sdxl_inpainting, "monotonic", lambda: float("inf"))
+        kwargs["callback_on_step_end"](None, 0, None, {})
+        pytest.fail("expired SDXL job continued")
+
+    def lama(_image, _prepared_mask, crop, *_args):
+        assert model._pipeline is None
+        assert not model._lock.locked()
+        fallback_calls.append(crop.size)
+        return crop, "local-full-frame"
+
+    monkeypatch.setattr(sdxl_inpainting, "_load_pipeline", lambda: pipeline)
+    monkeypatch.setattr(inpainting_service, "_inpaint_lama", lama)
+    response = client.post("/inpaint", json={
+        "imageBase64": _img_to_b64(img), "maskBase64": _mask_to_b64(mask), "mode": "quality",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["route"] == "lama"
+    assert response.json()["fallbackReason"] == reason
+    assert len(fallback_calls) == 1
 
 
 def test_slm_status_and_schema_validation():

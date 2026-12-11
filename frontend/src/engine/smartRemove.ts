@@ -572,7 +572,7 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
     throw new Error(validation.error || 'Invalid mask');
   }
 
-  // Encode full image & prepared mask as PNG base64 for real LaMa backend inference
+  // Send the prepared mask without applying dilation or feathering a second time.
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = docW;
   maskCanvas.height = docH;
@@ -594,7 +594,7 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
 
   const baseSeed = Math.floor(Math.random() * 1_000_000);
   const t0 = performance.now();
-  onProgress?.(45, 'Running LaMa inpainting model...');
+  onProgress?.(45, 'Running inpainting...');
 
   const res = await fetch('/api/ai/inpaint', {
     method: 'POST',
@@ -605,6 +605,8 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
       maskBase64: maskCanvas.toDataURL('image/png'),
       dilation: 0,
       feather: 0,
+      mode,
+      seed: baseSeed,
     }),
   });
 
@@ -613,17 +615,22 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
     throw new Error(
       errBody.error ||
         errBody.detail ||
-        `LaMa inpainting failed (${res.status}). Ensure Python ai-service is running on port 8000.`
+        `Inpainting failed (${res.status}). Ensure Python ai-service is running on port 8000.`
     );
   }
 
   const json = await res.json();
   const region = json.region as { x: number; y: number; width: number; height: number };
+  let engineName = 'LaMa';
+  if (json.route === 'sdxl') engineName = 'SDXL';
+  if (json.route === 'stability') engineName = 'Stability AI';
+  const modelUsed = json.modelUsed || engineName;
+  const processedSize = json.inferenceResolution ?? region;
 
   const patchImg = new Image();
   await new Promise<void>((resolve, reject) => {
     patchImg.onload = () => resolve();
-    patchImg.onerror = () => reject(new Error('Failed to decode LaMa patch PNG'));
+    patchImg.onerror = () => reject(new Error('Failed to decode inpainting patch PNG'));
     patchImg.src = `data:image/png;base64,${json.patchPngBase64}`;
   });
 
@@ -638,7 +645,7 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
   return {
     id: crypto.randomUUID(),
     kind: 'smart-remove',
-    operationName: 'Smart Remove (LaMa)',
+    operationName: `Smart Remove (${engineName})`,
     prompt: opts.prompt,
     enabled: true,
     targetLayerId: opts.layerId,
@@ -648,12 +655,12 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
     maskAreaPercent: validation.areaPercent,
     segmentationMethod: opts.segmentationMethod,
     confidence: opts.confidence,
-    inpaintingModel: json.modelUsed || 'LaMa (big-lama)',
+    inpaintingModel: json.fallbackReason ? `${modelUsed} · ${json.fallbackReason}` : modelUsed,
     processingMode: mode,
     parameters: { dilation, feather, includeShadow },
     seed: baseSeed,
     processingTimeMs,
-    resolutionProcessed: `${region.width}×${region.height}px`,
+    resolutionProcessed: `${processedSize.width}×${processedSize.height}px`,
     isGenerative: true,
     aiFootprintEstimate: json.aiFootprintEstimate || '~0.015 g CO2eq (Local LaMa)',
     status: 'completed',
@@ -662,7 +669,7 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
         id: crypto.randomUUID(),
         seed: baseSeed,
         patchCanvas,
-        label: 'LaMa Output',
+        label: `${engineName} Output`,
       },
     ],
     activeVariantIndex: 0,

@@ -7,8 +7,9 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from app.services.gemini_vision import analyze_with_gemini_vision, gemini_vision_status
+from app.services import gemini_vision
 from app.services.preprocessing import hash_image
+from app.services.provider_manager import provider_manager
 
 
 def _position_label(cx: float, cy: float) -> str:
@@ -42,17 +43,20 @@ class VisionService:
 
     def __init__(self, cache_size: int = 8) -> None:
         self._lock = threading.Lock()
-        self._cache: OrderedDict[str, dict] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, bool], dict] = OrderedDict()
         self._cache_size = cache_size
         cascade_path = os.path.join(getattr(cv2.data, "haarcascades", ""), "haarcascade_frontalface_default.xml")
         self._face_cascade = cv2.CascadeClassifier(cascade_path) if os.path.exists(cascade_path) else None
 
     def analyze(self, image_rgba: Image.Image, document_id: str | None = None) -> dict:
         img_hash = hash_image(image_rgba)
+        use_gemini = gemini_vision.can_use_gemini_vision()
+        cache_key = (img_hash, use_gemini)
         with self._lock:
-            if img_hash in self._cache:
-                cached = dict(self._cache[img_hash])
+            if cache_key in self._cache:
+                cached = dict(self._cache[cache_key])
                 cached["cacheHit"] = True
+                cached["image_id"] = document_id or img_hash
                 return cached
 
         t0 = time.perf_counter()
@@ -241,18 +245,20 @@ class VisionService:
             "uncertainties": uncertainties,
         }
 
-        gemini_extra = analyze_with_gemini_vision(image_rgba)
+        gemini_extra = gemini_vision.analyze_with_gemini_vision(image_rgba) if use_gemini else None
         if gemini_extra:
-            result["visionProvider"] = f"gemini+opencv ({gemini_vision_status()['modelId']})"
+            result["visionProvider"] = f"gemini+opencv ({gemini_vision.GEMINI_VISION_MODEL})"
             result["scene_summary"] = str(gemini_extra.get("scene_summary", result["scene_summary"]))[:280]
             if isinstance(gemini_extra.get("relationships"), list) and gemini_extra["relationships"]:
                 result["relationships"] = [str(r)[:180] for r in gemini_extra["relationships"][:5]]
             if isinstance(gemini_extra.get("uncertainties"), list):
                 result["uncertainties"] = [str(u)[:180] for u in gemini_extra["uncertainties"][:4]]
             result["processingTimeMs"] = max(1, round((time.perf_counter() - t0) * 1000))
+        else:
+            provider_manager.record_usage("local", "opencv", "local", fallback_used=use_gemini)
 
         with self._lock:
-            self._cache[img_hash] = result
+            self._cache[(img_hash, bool(gemini_extra))] = result
             while len(self._cache) > self._cache_size:
                 self._cache.popitem(last=False)
 

@@ -281,7 +281,7 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
   });
 
   app.post('/api/ai/inpaint', async (req, res) => {
-    // If caller sends full imageBase64 + maskBase64 (PNG), forward to real Python LaMa service
+    // Full-image requests use the Python inpainting service.
     if (req.body?.imageBase64 && req.body?.maskBase64) {
       try {
         const r = await fetch(`${AI_SERVICE_URL}/inpaint`, {
@@ -295,7 +295,7 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
         return;
       } catch (err) {
         res.status(503).json({
-          error: 'Python AI inpainting service (LaMa) is unavailable. Start ai-service on port 8000.',
+          error: 'Python AI inpainting service is unavailable. Start ai-service on port 8000.',
           details: String(err),
         });
         return;

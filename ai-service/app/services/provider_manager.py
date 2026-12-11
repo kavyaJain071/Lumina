@@ -17,7 +17,7 @@ class ProviderManager:
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         default_mode = os.environ.get("LUMINA_AI_MODE", "free_cloud").strip().lower()
         self.mode: BillingMode = (
             default_mode if default_mode in ("local_only", "free_cloud", "advanced_cloud") else "free_cloud"

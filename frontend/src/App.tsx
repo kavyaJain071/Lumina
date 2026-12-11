@@ -2463,7 +2463,7 @@ export default function App() {
                   setSrProcessing(true);
                   setSrStage('removing_object');
                   setSrProgressPct(0);
-                  setSrProgressStage('Reconstructing background (LaMa)...');
+                  setSrProgressStage('Reconstructing background...');
                   const ctrl = new AbortController();
                   srAbortRef.current = ctrl;
                   try {
@@ -2569,7 +2569,7 @@ export default function App() {
                       layerCanvas: targetLayer.canvas,
                       layerId: targetLayer.id,
                       selection: sel,
-                      mode: inpaintMode,
+                      mode: op.processingMode,
                       dilation: 0,
                       feather: 0,
                       includeShadow: false,

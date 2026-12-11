@@ -15,9 +15,16 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_VISION_MODEL = os.environ.get("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite").strip()
 
 
+def can_use_gemini_vision() -> bool:
+    if not GEMINI_VISION_ENABLED or not GEMINI_API_KEY:
+        return False
+    allowed, _ = provider_manager.is_provider_allowed("gemini", "vision")
+    return allowed
+
+
 def gemini_vision_status() -> dict[str, Any]:
     configured = bool(GEMINI_API_KEY)
-    active = bool(GEMINI_VISION_ENABLED and configured)
+    active = can_use_gemini_vision()
     return {
         "externalVisionEnabled": GEMINI_VISION_ENABLED,
         "externalVisionConfigured": configured,
@@ -39,8 +46,7 @@ def analyze_with_gemini_vision(image_rgba: Image.Image) -> dict[str, Any] | None
     Sends a <=512px JPEG and requests strict JSON scene/subject/lighting metadata.
     Returns None on any error, timeout, or quota limit so local OpenCV fallback takes over cleanly.
     """
-    allowed, _ = provider_manager.is_provider_allowed("gemini", "vision")
-    if not (GEMINI_VISION_ENABLED and GEMINI_API_KEY and allowed):
+    if not can_use_gemini_vision():
         return None
 
     scale = min(1.0, 512.0 / max(1, image_rgba.width, image_rgba.height))
@@ -64,7 +70,7 @@ def analyze_with_gemini_vision(image_rgba: Image.Image) -> dict[str, Any] | None
 
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_VISION_MODEL}:generateContent?key={GEMINI_API_KEY}"
+        f"{GEMINI_VISION_MODEL}:generateContent"
     )
     payload = {
         "contents": [
@@ -80,7 +86,7 @@ def analyze_with_gemini_vision(image_rgba: Image.Image) -> dict[str, Any] | None
 
     try:
         with httpx.Client(timeout=12.0) as client:
-            resp = client.post(url, json=payload)
+            resp = client.post(url, headers={"x-goog-api-key": GEMINI_API_KEY}, json=payload)
             if resp.status_code != 200:
                 provider_manager.record_usage("gemini", GEMINI_VISION_MODEL, "cloud-free", error=f"HTTP {resp.status_code}")
                 return None
@@ -100,5 +106,5 @@ def analyze_with_gemini_vision(image_rgba: Image.Image) -> dict[str, Any] | None
             provider_manager.record_usage("gemini", GEMINI_VISION_MODEL, "cloud-free")
             return parsed
     except Exception as exc:
-        provider_manager.record_usage("gemini", GEMINI_VISION_MODEL, "cloud-free", error=str(exc))
+        provider_manager.record_usage("gemini", GEMINI_VISION_MODEL, "cloud-free", error=type(exc).__name__)
         return None

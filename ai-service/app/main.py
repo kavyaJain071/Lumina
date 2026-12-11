@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.config import INFERENCE_TIMEOUT_SEC, MAX_CONCURRENT_JOBS
-from app.services.inpainting_service import inpainting_service
+from app.services.inpainting_service import InpaintMode, inpainting_service
 from app.services.model_manager import model_manager
 from app.services.preprocessing import decode_base64_image, decode_base64_mask
 from app.services.segmentation_service import segmentation_service
@@ -62,6 +62,8 @@ class InpaintRequest(BaseModel):
     feather: int = Field(default=2, ge=0, le=20)
     explicitPaidApproval: bool = False
     preferredProvider: str = "auto"
+    mode: InpaintMode = "balanced"
+    seed: int = Field(default=0, ge=0, le=2**32 - 1)
 
 
 class ProviderModeRequest(BaseModel):
@@ -209,9 +211,11 @@ async def inpaint_endpoint(req: InpaintRequest):
             req.feather,
             req.explicitPaidApproval,
             req.preferredProvider,
+            req.mode,
+            req.seed,
         )
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail="LaMa inpainting timed out") from exc
+        raise HTTPException(status_code=504, detail="Inpainting timed out") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

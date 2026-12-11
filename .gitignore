@@ -37,6 +37,7 @@ __pycache__/
 
 *.md
 !README.md
+!LICENSES.md
 bug_audit.md
 planning/*.md
 

@@ -34,14 +34,14 @@ def try_cloud_reasoning(
     if allowed:
         key = os.environ.get("GEMINI_API_KEY", "").strip()
         model_id = provider_manager.models["gemini"]
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": f"{system_prompt}\nUser command: {command}"}]}],
             "generationConfig": {"temperature": 0.1, "maxOutputTokens": 450},
         }
         try:
             with httpx.Client(timeout=12.0) as client:
-                r = client.post(url, json=payload)
+                r = client.post(url, headers={"x-goog-api-key": key}, json=payload)
                 if r.status_code == 200:
                     txt = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                     validated = validator(_extract_json(txt))
@@ -58,7 +58,7 @@ def try_cloud_reasoning(
                 else:
                     provider_manager.record_usage("gemini", model_id, "cloud-free", error=f"HTTP {r.status_code}")
         except Exception as exc:
-            provider_manager.record_usage("gemini", model_id, "cloud-free", error=str(exc))
+            provider_manager.record_usage("gemini", model_id, "cloud-free", error=type(exc).__name__)
 
     # 2. GroqCloud free tier
     allowed, _ = provider_manager.is_provider_allowed("groq", "reasoning")
