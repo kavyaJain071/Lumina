@@ -305,6 +305,43 @@ def test_quality_inpainting_falls_back_once(monkeypatch, failure, reason):
     assert len(fallback_calls) == 1
 
 
+def test_lama_variants_change_the_fill_inside_the_same_mask(monkeypatch):
+    img, mask = _make_test_scene()
+    hidden = []
+
+    def lama(crop, lama_mask):
+        hidden.append(int(np.count_nonzero(np.array(lama_mask))))
+        return crop
+
+    monkeypatch.setattr(model_manager, "get_lama", lambda: lama)
+    results = []
+    pixels_hidden = []
+    for index in range(3):
+        hidden.clear()
+        response = client.post("/inpaint", json={
+            "imageBase64": _img_to_b64(img), "maskBase64": _mask_to_b64(mask),
+            "dilation": 0, "feather": 0, "variantIndex": index,
+        })
+        assert response.status_code == 200, response.text
+        results.append(response.json())
+        pixels_hidden.append(hidden[0])
+
+    assert pixels_hidden[0] < pixels_hidden[1] < pixels_hidden[2]
+    for result in results:
+        assert result["region"] == results[0]["region"]
+        _assert_patch_preserves_unmasked_pixels(result, img, mask)
+
+
+def test_slm_plan_keeps_spatial_scope():
+    from app.services.slm_service import validate_slm_plan
+
+    operation = {"operationType": "exposure", "region": "sky", "parameters": {"exposure": 0.6}}
+    plan = validate_slm_plan({"operations": [
+        {**operation, "spatial": "left_half"}, {**operation, "spatial": "nowhere"}, operation,
+    ]})
+    assert [op["spatial"] for op in plan["operations"]] == ["left_half", None, None]
+
+
 def test_slm_status_and_schema_validation():
     from app.services.slm_service import validate_slm_plan
 

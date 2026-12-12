@@ -49,6 +49,8 @@ export interface ConversationalOperationPlan {
   refinement?: PlannedPlanRefinement;
   clarificationQuestion?: string;
   guidedTargets?: string[];
+  /** Set only when the rules understood nothing, so a language model may try instead. */
+  allowSlmFallback?: boolean;
 }
 
 function clampParameters(params: Partial<BasicAdjustments>): Partial<BasicAdjustments> {
@@ -465,6 +467,7 @@ export function planConversationalOperations(
       rawCommand,
       summary: 'Clarification needed',
       operations: [],
+      allowSlmFallback: true,
       clarificationQuestion:
         singleCheck.clarificationQuestion ??
         'I could not identify a supported parametric adjustment in that command. Try specifying brightness, contrast, warmth, blur, directional light, or a preset.',

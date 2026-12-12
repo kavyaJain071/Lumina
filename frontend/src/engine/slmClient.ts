@@ -78,19 +78,33 @@ export async function fetchSlmStatus(): Promise<SlmStatus> {
   }
 }
 
-function mapStringToRegion(regionStr: string, excludeStr?: string | null): RegionSpec {
+const SPATIAL_TARGETS: readonly string[] = [
+  'left_half', 'right_half', 'top_half', 'bottom_half', 'center',
+  'top_left', 'top_right', 'bottom_left', 'bottom_right',
+  'left_third', 'center_third', 'right_third', 'top_third', 'middle_third', 'bottom_third',
+] satisfies SpatialTarget[];
+
+function mapStringToRegion(regionStr: string, excludeStr?: string | null, spatialStr?: string | null): RegionSpec {
   const r = regionStr.toLowerCase();
   let base: RegionSpec;
   if (r === 'current_selection') {
     base = { type: 'global', target: 'current_selection' };
   } else if (['sky', 'subject', 'background', 'person', 'face', 'foreground'].includes(r)) {
     base = { type: 'semantic', target: r as SemanticTarget };
-  } else if (
-    ['left_half', 'right_half', 'top_half', 'bottom_half', 'center', 'top_left', 'top_right', 'bottom_left', 'bottom_right'].includes(r)
-  ) {
+  } else if (SPATIAL_TARGETS.includes(r)) {
     base = { type: 'spatial', target: r as SpatialTarget };
   } else {
     base = { type: 'global', target: 'entire_image' };
+  }
+
+  // "Left half of the sky" arrives as region "sky" narrowed by spatial "left_half".
+  const s = spatialStr?.toLowerCase();
+  if (s && SPATIAL_TARGETS.includes(s) && base.type !== 'spatial') {
+    const spatial: RegionSpec = { type: 'spatial', target: s as SpatialTarget };
+    base =
+      base.type === 'global' && base.target === 'entire_image'
+        ? spatial
+        : { type: 'combined', op: 'intersect', left: base, right: spatial };
   }
 
   if (excludeStr && ['sky', 'subject', 'background', 'person', 'face'].includes(excludeStr.toLowerCase())) {
@@ -129,7 +143,7 @@ export async function tryParseWithSlm(
 
     const operations: PlannedOperationItem[] = [];
     for (const op of data.plan.operations) {
-      const region = mapStringToRegion(op.region || 'entire_image', op.exclude);
+      const region = mapStringToRegion(op.region || 'entire_image', op.exclude, op.spatial);
       const params: Partial<BasicAdjustments> = {};
       const rawParams = op.parameters || {};
       const allowedAdjKeys: (keyof BasicAdjustments)[] = [

@@ -237,7 +237,7 @@ export default function App() {
     parameters: AiEditOperation['parameters'];
     mode: AiEditOperation['processingMode'];
   } | null>(null);
-  const [srVariantCount, setSrVariantCount] = useState(3);
+  const [srVariantCount, setSrVariantCount] = useState(1);
   const [srConfidence, setSrConfidence] = useState<number | null>(null);
   const [srMethod, setSrMethod] = useState('Manual / Selection Mask');
   const [srProcessing, setSrProcessing] = useState(false);
@@ -1775,17 +1775,9 @@ export default function App() {
                           setConvStage('idle');
                           return;
                         }
-                        // Keep removal commands grounded in the editor's active selection.
-                        const usesSelectionForRemoval = plan.operations.some(
-                          (op) => op.isRemoval && op.region.type === 'global' && op.region.target === 'current_selection'
-                        );
-                        if (
-                          slmStatus?.enabled &&
-                          !usesSelectionForRemoval &&
-                          plan.action !== 'undo' &&
-                          plan.action !== 'redo' &&
-                          plan.action !== 'refine_plan'
-                        ) {
+                        // The language model only fills in for commands the rules could not read.
+                        // It must not replace a precise plan or a policy refusal.
+                        if (slmStatus?.enabled && plan.allowSlmFallback) {
                           const slmRes = await tryParseWithSlm(adjCommand, undefined, visualCtx);
                           if (slmRes && slmRes.plan.operations.length > 0) {
                             plan = slmRes.plan;

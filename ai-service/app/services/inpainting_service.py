@@ -6,7 +6,7 @@ import cv2
 import httpx
 import numpy as np
 import torch
-from PIL import Image, ImageFilter
+from PIL import Image
 from app.config import INFERENCE_TIMEOUT_SEC
 from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
@@ -23,6 +23,11 @@ from app.services.sdxl_inpainting import (
 
 
 InpaintMode = Literal["fast", "balanced", "quality"]
+
+
+def _dilate(mask: Image.Image, radius: int) -> Image.Image:
+    size = radius * 2 + 1
+    return Image.fromarray(cv2.dilate(np.asarray(mask), np.ones((size, size), np.uint8)), mode="L")
 
 
 def _run_lama_capped(
@@ -59,6 +64,7 @@ class InpaintingService:
         preferred_provider: str = "auto",
         mode: InpaintMode = "balanced",
         seed: int = 0,
+        variant_index: int = 0,
     ) -> dict:
         t0 = time.perf_counter()
         sdxl_deadline = time.monotonic() + min(60.0, INFERENCE_TIMEOUT_SEC * 0.75)
@@ -148,7 +154,7 @@ class InpaintingService:
             if fallback_reason:
                 model_manager.cleanup_memory()
             inpainted_rgb, context_mode = self._inpaint_lama(
-                image_rgba, prepared_mask, crop_rgb, binary_mask, (x0, y0, x1, y1), mask_span
+                image_rgba, prepared_mask, crop_rgb, binary_mask, (x0, y0, x1, y1), mask_span, variant_index
             )
             route = "lama"
             device = model_manager.device
@@ -204,9 +210,13 @@ class InpaintingService:
         binary_mask: Image.Image,
         crop_box: tuple[int, int, int, int],
         mask_span: int,
+        variant_index: int = 0,
     ) -> tuple[Image.Image, str]:
         # Give LaMa two extra pixels of context around the mask's antialiased edge.
-        lama_mask_pil = binary_mask.filter(ImageFilter.MaxFilter(size=5))
+        # LaMa ignores seeds, so variants hide a wider ring to change the fill. The
+        # returned patch still uses the original mask as its alpha.
+        hidden_ring = 2 + 6 * variant_index
+        lama_mask_pil = _dilate(binary_mask, hidden_ring)
         lama = model_manager.get_lama()
         orig_w, orig_h = crop_rgb.size
         local_rgb = _run_lama_capped(lama, crop_rgb, lama_mask_pil, max_dim=768)
@@ -215,8 +225,8 @@ class InpaintingService:
         crop_coverage = (orig_w * orig_h) / float(max(1, image_rgba.width * image_rgba.height))
         if crop_coverage < 0.85 and mask_span >= 48:
             full_rgb = image_rgba.convert("RGB")
-            full_mask_bin = Image.fromarray(np.where(prepared_mask > 10, 255, 0).astype(np.uint8), mode="L").filter(
-                ImageFilter.MaxFilter(size=5)
+            full_mask_bin = _dilate(
+                Image.fromarray(np.where(prepared_mask > 10, 255, 0).astype(np.uint8), mode="L"), hidden_ring
             )
             global_full = _run_lama_capped(lama, full_rgb, full_mask_bin, max_dim=512)
             global_crop = global_full.crop(crop_box)

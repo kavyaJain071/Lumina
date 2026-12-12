@@ -64,6 +64,7 @@ class InpaintRequest(BaseModel):
     preferredProvider: str = "auto"
     mode: InpaintMode = "balanced"
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    variantIndex: int = Field(default=0, ge=0, le=2)
 
 
 class ProviderModeRequest(BaseModel):
@@ -213,6 +214,7 @@ async def inpaint_endpoint(req: InpaintRequest):
             req.preferredProvider,
             req.mode,
             req.seed,
+            req.variantIndex,
         )
     except asyncio.TimeoutError as exc:
         raise HTTPException(status_code=504, detail="Inpainting timed out") from exc
