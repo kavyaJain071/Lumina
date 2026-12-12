@@ -377,43 +377,45 @@ export function featherMaskInPlace(mask: Uint8Array, width: number, height: numb
 export function renderSelectionOverlay(
   ctx: CanvasRenderingContext2D,
   sel: SelectionState,
-  dashOffset: number
+  dashOffset: number,
+  /** `tint` fills the area; `edge` is the outline width in image pixels. */
+  { tint = false, edge = 1 }: { tint?: boolean; edge?: number } = {}
 ): void {
   const { width, height, mask } = sel;
   const img = ctx.createImageData(width, height);
   const out = img.data;
-  const phase = Math.floor(dashOffset) % 8;
+  const dash = 4 * edge;
+  const phase = Math.floor(dashOffset) % (2 * dash);
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
-      if (mask[idx] < 128) continue;
+      const p = idx * 4;
+      const inside = mask[idx] >= 128;
 
       const isEdge =
-        x === 0 ||
-        x === width - 1 ||
-        y === 0 ||
-        y === height - 1 ||
-        mask[idx - 1] < 128 ||
-        mask[idx + 1] < 128 ||
-        mask[idx - width] < 128 ||
-        mask[idx + width] < 128;
+        inside &&
+        (x < edge ||
+          x >= width - edge ||
+          y < edge ||
+          y >= height - edge ||
+          mask[idx - edge] < 128 ||
+          mask[idx + edge] < 128 ||
+          mask[idx - edge * width] < 128 ||
+          mask[idx + edge * width] < 128);
 
-      if (!isEdge) continue;
-
-      const stripe = (x + y + phase) % 8 < 4;
-      const p = idx * 4;
-      if (stripe) {
-        out[p] = 255;
-        out[p + 1] = 255;
-        out[p + 2] = 255;
+      if (isEdge) {
+        const light = (x + y + phase) % (2 * dash) < dash;
+        out[p] = light ? 255 : 15;
+        out[p + 1] = light ? 255 : 23;
+        out[p + 2] = light ? 255 : 42;
         out[p + 3] = 240;
-      } else {
-        out[p] = 15;
-        out[p + 1] = 23;
-        out[p + 2] = 42;
-        out[p + 3] = 240;
+      } else if (tint && mask[idx] > 5) {
+        out[p] = 59;
+        out[p + 1] = 130;
+        out[p + 2] = 246;
+        out[p + 3] = Math.round((mask[idx] / 255) * 135);
       }
     }
   }

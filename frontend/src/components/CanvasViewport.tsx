@@ -222,21 +222,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
       // 1. Selection marching ants + optional rubylith mask overlay + bounding box
       if (doc.selection?.active) {
-        if (showSelectionMaskOverlay) {
-          const ovImg = ctx.getImageData(0, 0, doc.width, doc.height);
-          const selMask = doc.selection.mask;
-          for (let px = 0, p = 0; px < selMask.length; px++, p += 4) {
-            const val = selMask[px] / 255;
-            if (val > 0.02) {
-              ovImg.data[p] = 59;
-              ovImg.data[p + 1] = 130;
-              ovImg.data[p + 2] = 246;
-              ovImg.data[p + 3] = Math.round(val * 115);
-            }
-          }
-          ctx.putImageData(ovImg, 0, 0);
-        }
-        renderSelectionOverlay(ctx, doc.selection, offset);
+        // Outline and tint go in one pass: putImageData replaces whatever was there.
+        renderSelectionOverlay(ctx, doc.selection, offset, {
+          tint: showSelectionMaskOverlay,
+          edge: Math.max(1, Math.round(1.5 / doc.zoom)),
+        });
         if (activeTool === 'smart-remove' && doc.selection.bounds.width > 0) {
           ctx.save();
           ctx.strokeStyle = 'rgba(59,130,246,0.9)';
