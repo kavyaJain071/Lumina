@@ -1,0 +1,55 @@
+# Development: live reload and tests, with nothing but Docker installed.
+#
+#   docker compose -f docker-compose.dev.yml up --build
+#   docker compose -f docker-compose.dev.yml run --rm --no-deps frontend sh -c "npm ci && npm test"
+#   docker compose -f docker-compose.dev.yml run --rm --no-deps backend sh -c "npm ci && npm test"
+#   docker compose -f docker-compose.dev.yml run --rm --no-deps ai-service python -m pytest
+name: lumina-dev
+
+services:
+  ai-service:
+    extends:
+      file: docker-compose.yml
+      service: ai-service
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+    volumes:
+      - ./ai-service:/app
+
+  backend:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm ci --no-audit --no-fund && npm run dev"
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      - PORT=4000
+      - AI_SERVICE_URL=http://ai-service:8000
+      - CHOKIDAR_USEPOLLING=true
+    volumes:
+      - ./backend:/app
+      - backend_modules:/app/node_modules
+    depends_on:
+      - ai-service
+
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm ci --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "127.0.0.1:5173:5173"
+    environment:
+      - BACKEND_URL=http://backend:4000
+      - CHOKIDAR_USEPOLLING=true
+    volumes:
+      - ./frontend:/app
+      - frontend_modules:/app/node_modules
+    depends_on:
+      - backend
+
+volumes:
+  ai_models_cache:
+    name: lumina_ai_models_cache
+  backend_modules:
+  frontend_modules:

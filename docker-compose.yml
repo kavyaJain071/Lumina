@@ -40,3 +40,4 @@ services:
 
 volumes:
   ai_models_cache:
+    name: lumina_ai_models_cache
