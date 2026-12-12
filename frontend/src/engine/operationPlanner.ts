@@ -11,6 +11,8 @@ import {
   LocalEffectParams,
   RegionSpec,
 } from './types';
+import { GenerativeRequest, IDENTITY_REFUSAL, matchGenerativeRequest } from './generativeRules';
+import { normalizeWording } from './wording';
 
 export function replaceRelightMask(
   operation: AiEditOperation,
@@ -43,6 +45,7 @@ export interface PlannedOperationItem {
   effects?: LocalEffectParams;
   presetName?: string;
   isRemoval?: boolean;
+  generative?: GenerativeRequest;
 }
 
 export interface PlannedPlanRefinement {
@@ -69,7 +72,8 @@ export interface ConversationalOperationPlan {
   operations: PlannedOperationItem[];
   refinement?: PlannedPlanRefinement;
   clarificationQuestion?: string;
-  guidedTargets?: string[];
+  /** Parts of the request the rules could not read. They are reported, never silently dropped. */
+  unparsed?: string[];
   /** Set only when the rules understood nothing, so a language model may try instead. */
   allowSlmFallback?: boolean;
 }
@@ -172,7 +176,7 @@ export function planConversationalOperations(
     } | null;
   } = {}
 ): ConversationalOperationPlan {
-  const trimmed = rawCommand.trim();
+  const trimmed = normalizeWording(rawCommand).trim();
   const text = trimmed.toLowerCase();
   const prevOps = options.previousConversationalOps ?? [];
   const latestOp = prevOps.length > 0 ? prevOps[prevOps.length - 1] : undefined;
@@ -189,20 +193,25 @@ export function planConversationalOperations(
   }
 
   const singleCheck = parseConversationalCommand(trimmed, options);
-  const pair = trimmed.match(/^(?:please\s+)?(?:remove|erase|delete)\s+(?:the\s+)?([\w -]+?)\s+and\s+(?:the\s+)?([\w -]+?)[.!?]?$/i);
-  if (pair && !/\b(?:warmth|contrast|brightness|exposure|blur|sharpen|vignette|adjustment|effect|brighten|darken|warm|cool|apply|increase|reduce)\b/i.test(trimmed)) {
-    const targets = pair.slice(1).map(name => name[0].toUpperCase() + name.slice(1));
+  const refuse = (question: string): ConversationalOperationPlan => ({
+    action: 'clarify', rawCommand, summary: 'Outside what this editor does', operations: [],
+    clarificationQuestion: question,
+  });
+
+  // New content is checked on the whole sentence: "a beach and palm trees" is one prompt.
+  const generative = matchGenerativeRequest(trimmed);
+  if (generative) {
+    if ('refusal' in generative) return refuse(generative.refusal);
+    const { request, region, regionLabel } = generative;
+    const verb = { replace: 'Replace', add: 'Add', restyle: 'Restyle' }[request.kind];
+    const label = `${verb} ${request.kind === 'add' ? request.prompt : regionLabel}`;
     return {
-      action: 'plan', rawCommand, summary: 'Select each removal target', guidedTargets: targets,
-      operations: targets.map(regionLabel => ({
-        operationType: 'smart_remove', label: `Select ${regionLabel}`, regionLabel,
-        region: { type: 'global', target: 'current_selection' }, parameters: {}, isRemoval: true,
-      })),
+      action: 'plan', rawCommand, summary: label,
+      operations: [{ operationType: 'generate', label, region, regionLabel, parameters: {}, generative: request }],
     };
   }
   if (/\b(?:look|appear)\s+(?:\d+\s+years?\s+)?(?:younger|older)\b/.test(text)) {
-    return { action: 'clarify', rawCommand, summary: 'Age edit outside scope', operations: [],
-      clarificationQuestion: 'Age and identity edits are outside this editor’s scope. Would you like to adjust the portrait lighting?' };
+    return refuse(IDENTITY_REFUSAL);
   }
 
   // Explicit preset commands start a new plan, even when they include an exclusion.
@@ -359,32 +368,35 @@ export function planConversationalOperations(
   // 3. Multi-clause & diagnostic expansion
   const { clauses, globalExclusion } = splitCompoundClauses(trimmed);
   const operations: PlannedOperationItem[] = [];
+  const unparsed: string[] = [];
+  // "remove the cables and the sign": the second half borrows the verb of the first.
+  let removing = false;
 
   for (const clause of clauses) {
     const cl = clause.toLowerCase();
 
     // Conversational Smart Remove clause ("Remove the person standing on the left")
+    const startsRemoval = /\b(remove|erase|delete|get rid of|take out)\b/.test(cl);
+    const continuesRemoval = removing && /^(?:the|that|this|those|these|a|an)\s+[a-z' -]+$/.test(cl);
     if (
-      /\b(remove|erase|delete)\b/.test(cl) &&
+      (startsRemoval || continuesRemoval) &&
       !/\b(vignette|warmth|contrast|brightness|exposure|blur|sharpen|effect)\b/.test(cl)
     ) {
-      let { region } = extractRegionSpec(clause, Boolean(options.hasActiveSelection));
-      if (
-        options.hasActiveSelection &&
-        region.type === 'global' && region.target === 'entire_image' &&
-        /\b(?:remove|erase|delete)\s+(?:this|that|these|those|it|them)\b/i.test(clause)
-      ) {
-        region = { type: 'global', target: 'current_selection' };
-      }
+      removing = true;
+      const phrase = clause.replace(/\b(get rid of|take out)\b/i, 'remove');
+      let { region } = extractRegionSpec(
+        continuesRemoval && !startsRemoval ? `remove ${phrase}` : phrase,
+        Boolean(options.hasActiveSelection)
+      );
       if (region.type === 'global' && region.target === 'entire_image') {
         if (options.hasActiveSelection) region = { type: 'global', target: 'current_selection' };
         else return { action: 'clarify', rawCommand, summary: 'Select the removal target', operations: [],
-          clarificationQuestion: 'Select the object or objects to remove, then run Smart Remove.' };
+          clarificationQuestion: 'Select the object to remove by tapping it, or name it, for example "remove the lamp".' };
       }
       const label = formatRegionLabel(region);
       operations.push({
         operationType: 'smart_remove',
-        label: `Smart Remove: ${label}`,
+        label: `Remove ${label}`,
         region,
         regionLabel: label,
         parameters: {},
@@ -392,6 +404,7 @@ export function planConversationalOperations(
       });
       continue;
     }
+    removing = false;
 
     // Handle "make the subject stand out" / "subject doesn't stand out" as 2 coordinated ops
     if (/\bsubject\b/.test(cl) && /\bstand out\b/.test(cl)) {
@@ -446,6 +459,7 @@ export function planConversationalOperations(
     }
 
     if (parsed.requiresClarification || parsed.action === 'clarify') {
+      unparsed.push(clause);
       continue;
     }
 
@@ -498,6 +512,7 @@ export function planConversationalOperations(
   return {
     action: 'plan',
     rawCommand,
+    ...(unparsed.length > 0 && { unparsed }),
     summary:
       operations.length === 1
         ? operations[0].label

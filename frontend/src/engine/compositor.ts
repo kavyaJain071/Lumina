@@ -190,7 +190,9 @@ export function getWorkingLayerCanvas(doc: DocumentTab, layer: Layer): HTMLCanva
     }
     const variant = op.variants[op.activeVariantIndex];
     if (variant) {
+      ctx.globalAlpha = op.opacity ?? 1;
       ctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
+      ctx.globalAlpha = 1;
     }
   }
   return out;
@@ -359,7 +361,9 @@ export function compositeDocument(
         }
         const variant = op.variants[op.activeVariantIndex];
         if (!variant) continue;
+        sctx.globalAlpha = op.opacity ?? 1;
         sctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
+        sctx.globalAlpha = 1;
       }
     }
 

@@ -239,7 +239,9 @@ export type RegionSpec =
   | { type: 'tonal'; target: 'shadows' | 'highlights' }
   | { type: 'global'; target: GlobalTarget }
   | { type: 'spatial'; target: SpatialTarget }
-  | { type: 'semantic'; target: SemanticTarget }
+  | { type: 'semantic'; target: SemanticTarget; plural?: boolean; instance?: number }
+  /** Anything named in words, such as "red car". Found by the AI service. */
+  | { type: 'object'; query: string; plural?: boolean; instance?: number }
   | { type: 'combined'; op: 'intersect' | 'union' | 'exclude'; left: RegionSpec; right: RegionSpec };
 
 export type LightDirection =
@@ -318,7 +320,11 @@ export interface AiInpaintVariant {
 
 export interface AiEditOperation {
   id: string;
-  kind: 'smart-remove' | 'background-removal' | 'object-removal' | 'relight' | 'upscale' | 'custom';
+  kind:
+    | 'smart-remove' | 'background-removal' | 'object-removal' | 'relight'
+    | 'replace' | 'add' | 'restyle' | 'upscale' | 'custom';
+  /** Strength of a restyle, 0 to 1. Other edits are fully applied. */
+  opacity?: number;
   operationName: string;
   prompt?: string;
   enabled: boolean;

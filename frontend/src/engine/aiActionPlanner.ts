@@ -29,6 +29,8 @@ export interface AiEditorActionPlan {
   summary: string;
 }
 
+const LAYER_NOUN = /\b(layer|text|logo|canvas)\b/;
+
 function extractQuotedText(text: string): string | null {
   const m = text.match(/['"]([^'"]{1,120})['"]/);
   return m ? m[1] : null;
@@ -241,10 +243,15 @@ export function planAiEditorActions(rawCommand: string, doc: Pick<DocumentTab, '
     }
 
     // 9. Align / Center Layer ("center the logo", "align to bottom-right")
-    if (/\b(center|align|corner)\b/.test(t) && !/\bbackground\b/.test(t)) {
+    // "Center" alone usually names a place in the photo; it moves a layer only as a command.
+    const alignRequest =
+      /\b(align|corner)\b/.test(t) ||
+      /^(?:please\s+)?(?:cent(?:er|re)|(?:move|put|place)\b.*\bcent(?:er|re))\b/.test(t) ||
+      (LAYER_NOUN.test(t) && /\bcent(?:er|re)d\b/.test(t));
+    if (alignRequest && !/\bbackground\b/.test(t)) {
       let horizontal: 'left' | 'center' | 'right' | undefined;
       let vertical: 'top' | 'center' | 'bottom' | undefined;
-      if (/\bcenter\b/.test(t)) {
+      if (/\bcent(?:er|re)/.test(t)) {
         if (/\bhorizontal|horizontally\b/.test(t)) horizontal = 'center';
         else if (/\bvertical|vertically\b/.test(t)) vertical = 'center';
         else {
@@ -271,6 +278,7 @@ export function planAiEditorActions(rawCommand: string, doc: Pick<DocumentTab, '
     // 10. Resize / Scale / Move Layer ("make it smaller", "half its current size", "move to the right", "higher")
     const transformText = t.replace(/\b(?:left|right|top|bottom|upper|lower)\s+half\b/g, '');
     if (
+      (LAYER_NOUN.test(t) || /\b(move|resize|scale|shrink|enlarge)\b/.test(t) || /^(?:please\s+)?make\s+(?:it|this)\s+(?:smaller|larger|bigger|half|double)/.test(t)) &&
       /\b(smaller|larger|bigger|half|double|scale|resize|move|higher|lower)\b/.test(transformText) &&
       !/\b(brighter|darker|warmer|cooler|sky|sunlight|exposure|contrast|saturation|vibrance|warm|cool)\b/.test(t)
     ) {

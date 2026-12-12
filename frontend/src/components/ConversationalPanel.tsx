@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Send,
   Sparkles,
   Check,
   X,
@@ -9,13 +8,10 @@ import {
   Trash2,
   Columns2,
   Sliders,
-  AlertCircle,
-  Loader2,
-  Wand2,
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
-import { AiBillingMode, ProviderStatusResponse, SlmStatus } from '../engine/slmClient';
+import { AiBillingMode, ProviderStatusResponse } from '../engine/slmClient';
 import { VisualContext } from '../engine/visualContext';
 import {
   AiEditOperation,
@@ -25,33 +21,11 @@ import {
   LocalEffectParams,
 } from '../engine/types';
 
-export type ConversationalStage =
-  | 'idle'
-  | 'Understanding command'
-  | 'Resolving target region'
-  | 'Preparing adjustment'
-  | 'Rendering preview'
-  | 'Ready to apply'
-  | 'Applied'
-  | 'Failed';
-
 interface ConversationalPanelProps {
   doc: DocumentTab;
-  slmStatus?: SlmStatus | null;
   providerStatus?: ProviderStatusResponse | null;
   onChangeProviderMode?: (mode: AiBillingMode) => void;
   visualContext?: VisualContext | null;
-  stage: ConversationalStage;
-  clarificationMsg: string | null;
-  answerMsg?: string | null;
-  errorMsg: string | null;
-  pendingOpId: string | null;
-  onSubmitCommand: (command: string) => void;
-  onCancelPending: () => void;
-  onAcceptPending: () => void;
-  onRejectPending: () => void;
-  onUpdatePendingIntensity: (scale: number) => void;
-  onMorphPendingMask: (delta: number) => void;
   onToggleOperation: (opId: string) => void;
   onToggleSubOperation?: (opId: string, subId: string) => void;
   onUpdateOpIntensity: (opId: string, scale: number) => void;
@@ -64,15 +38,6 @@ interface ConversationalPanelProps {
   onDeleteOperation: (opId: string) => void;
   onToggleBeforeAfter: () => void;
 }
-
-const EXAMPLE_COMMANDS = [
-  'Increase the sunlight',
-  'Brighten the sky a little',
-  'Make this look like golden hour',
-  'Make the people brighter without changing the background',
-  'Make it look more cinematic with warm sunlight',
-  'Make the warmth less intense',
-];
 
 const PARAM_META: Record<string, { label: string; min: number; max: number; step: number }> = {
   exposure: { label: 'Exposure', min: -2, max: 2, step: 0.05 },
@@ -93,21 +58,9 @@ const PARAM_META: Record<string, { label: string; min: number; max: number; step
 
 export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
   doc,
-  slmStatus,
   providerStatus,
   onChangeProviderMode,
   visualContext,
-  stage,
-  clarificationMsg,
-  answerMsg,
-  errorMsg,
-  pendingOpId,
-  onSubmitCommand,
-  onCancelPending,
-  onAcceptPending,
-  onRejectPending,
-  onUpdatePendingIntensity,
-  onMorphPendingMask,
   onToggleOperation,
   onToggleSubOperation,
   onUpdateOpIntensity,
@@ -120,27 +73,12 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
   onDeleteOperation,
   onToggleBeforeAfter,
 }) => {
-  const [command, setCommand] = useState('');
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
 
   const allOps = doc.aiOperations ?? [];
-  const pendingOp = pendingOpId ? allOps.find((o) => o.id === pendingOpId) : undefined;
   const committedConvOps = allOps.filter(
-    (o) => o.conversational && !o.conversational.isPreview && o.id !== pendingOpId
+    (o) => o.conversational && !o.conversational.isPreview
   );
-
-  const isBusy =
-    stage === 'Understanding command' ||
-    stage === 'Resolving target region' ||
-    stage === 'Preparing adjustment' ||
-    stage === 'Rendering preview';
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!command.trim() || isBusy) return;
-    onSubmitCommand(command.trim());
-    setCommand('');
-  };
 
   const toggleExpand = (id: string) => {
     setExpandedCards((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
@@ -279,21 +217,8 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
 
   return (
     <div className="lumina-conversational" style={{ padding: 10, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {/* Command Input Card */}
+      {/* Photo summary and AI privacy mode */}
       <div style={cardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-          <span style={{ fontWeight: 700, fontSize: 11, color: '#93c5fd', display: 'flex', alignItems: 'center', gap: 5 }}>
-            <Wand2 size={13} /> CONVERSATIONAL AI EDITING
-          </span>
-          <span style={{ fontSize: 9.5, color: slmStatus?.enabled ? '#86efac' : '#a1a1aa' }}>
-            {slmStatus?.enabled ? `SLM: ${slmStatus.modelId || 'Active'}` : 'Rule Planner (SLM off)'}
-          </span>
-        </div>
-        {stage !== 'idle' && (
-          <div style={{ fontSize: 10, color: stage === 'Failed' ? '#f87171' : '#93c5fd', marginBottom: 4 }}>
-            Status: {stage}
-          </div>
-        )}
         {visualContext && (
           <div
             data-testid="visual-context-summary"
@@ -353,234 +278,16 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
-          <input
-            type="text"
-            value={command}
-            onChange={(e) => setCommand(e.target.value)}
-            placeholder="e.g. Warm image, increase contrast & brighten subject..."
-            disabled={isBusy}
-            style={{
-              flex: 1,
-              backgroundColor: '#18181b',
-              color: '#e4e4e7',
-              border: '1px solid #3f3f46',
-              borderRadius: 4,
-              padding: '6px 8px',
-              fontSize: 11,
-              outline: 'none',
-            }}
-          />
-          {isBusy ? (
-            <button
-              type="button"
-              onClick={onCancelPending}
-              style={{ ...iconActionBtn, backgroundColor: '#7f1d1d', borderColor: '#ef4444' }}
-              title="Cancel"
-            >
-              <X size={13} />
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!command.trim()}
-              style={{
-                ...iconActionBtn,
-                opacity: command.trim() ? 1 : 0.45,
-              }}
-              title="Run Command"
-            >
-              <Send size={13} />
-            </button>
-          )}
-        </form>
-
-        {/* Quick Examples */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-          {EXAMPLE_COMMANDS.map((ex) => (
-            <button
-              key={ex}
-              type="button"
-              disabled={isBusy}
-              onClick={() => onSubmitCommand(ex)}
-              style={chipBtn}
-              title={`Run: "${ex}"`}
-            >
-              {ex}
-            </button>
-          ))}
-        </div>
-
-        {isBusy && (
-          <div
-            style={{
-              marginTop: 8,
-              padding: '6px 8px',
-              backgroundColor: 'rgba(59,130,246,0.12)',
-              border: '1px solid #3b82f6',
-              borderRadius: 4,
-              fontSize: 10,
-              color: '#93c5fd',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-            }}
-          >
-            <Loader2 size={12} className="animate-spin" />
-            <span>{stage}...</span>
-          </div>
-        )}
-
-        {clarificationMsg && (
-          <div
-            style={{
-              marginTop: 8,
-              padding: '6px 8px',
-              backgroundColor: 'rgba(245,158,11,0.12)',
-              border: '1px solid #f59e0b',
-              borderRadius: 4,
-              fontSize: 10,
-              color: '#fcd34d',
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 6,
-            }}
-          >
-            <AlertCircle size={12} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>{clarificationMsg}</span>
-          </div>
-        )}
-
-        {answerMsg && (
-          <div
-            data-testid="conversational-answer"
-            style={{
-              marginTop: 8,
-              padding: '6px 8px',
-              backgroundColor: 'rgba(34,197,94,0.12)',
-              border: '1px solid #22c55e',
-              borderRadius: 4,
-              fontSize: 10,
-              color: '#bbf7d0',
-              lineHeight: 1.45,
-            }}
-          >
-            <strong style={{ display: 'block', marginBottom: 2, color: '#86efac' }}>Visual Analysis:</strong>
-            <span>{answerMsg}</span>
-          </div>
-        )}
-
-        {errorMsg && (
-          <div
-            style={{
-              marginTop: 8,
-              padding: '6px 8px',
-              backgroundColor: 'rgba(239,68,68,0.14)',
-              border: '1px solid #ef4444',
-              borderRadius: 4,
-              fontSize: 10,
-              color: '#fca5a5',
-            }}
-          >
-            {errorMsg}
-          </div>
-        )}
       </div>
-
-      {/* Preview-First Pending Plan Card */}
-      {pendingOp && pendingOp.conversational && (
-        <div
-          data-testid="conversational-preview-card"
-          style={{
-            ...cardStyle,
-            borderColor: '#f59e0b',
-            backgroundColor: '#27251f',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-            <span style={{ fontWeight: 700, fontSize: 11, color: '#fbbf24', display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Sparkles size={12} /> PREVIEW · READY TO APPLY
-            </span>
-            <button style={iconBtn} onClick={onToggleBeforeAfter} title="Before / After Split">
-              <Columns2 size={12} />
-            </button>
-          </div>
-
-          <div style={{ fontSize: 10, color: '#e4e4e7', marginBottom: 4 }}>
-            <strong>Command:</strong> &ldquo;{pendingOp.conversational.rawCommand}&rdquo;
-          </div>
-          <div style={{ fontSize: 10, color: '#a1a1aa', lineHeight: 1.45, marginBottom: 6 }}>
-            <div>
-              <strong>Plan:</strong> {pendingOp.conversational.interpretedSummary}
-            </div>
-            <div>
-              <strong>Execution:</strong> {pendingOp.conversational.executionType.toUpperCase()} ·{' '}
-              <strong>Pixel Gen:</strong> {pendingOp.conversational.pixelGeneration}
-            </div>
-          </div>
-
-          {renderSubOperations(pendingOp)}
-          {(!pendingOp.conversational.subOperations || pendingOp.conversational.subOperations.length === 0) &&
-            renderParamSliders(
-              pendingOp.id,
-              pendingOp.conversational.adjustments,
-              pendingOp.conversational.effects,
-              pendingOp.conversational.lighting
-            )}
-
-          <div style={{ marginBottom: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#d4d4d8', marginBottom: 2 }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <Sliders size={10} /> Plan Intensity
-              </span>
-              <span>{Math.round(pendingOp.conversational.intensityScale * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={10}
-              max={200}
-              value={Math.round(pendingOp.conversational.intensityScale * 100)}
-              onChange={(e) => onUpdatePendingIntensity(Number(e.target.value) / 100)}
-              style={{ width: '100%' }}
-            />
-          </div>
-
-          {(!pendingOp.conversational.subOperations || pendingOp.conversational.subOperations.length <= 1) && (
-            <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
-              <button style={miniBtn} onClick={() => onMorphPendingMask(2)}>
-                Grow +2
-              </button>
-              <button style={miniBtn} onClick={() => onMorphPendingMask(-2)}>
-                Shrink -2
-              </button>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              onClick={onAcceptPending}
-              style={{ ...primaryBtn, flex: 1, backgroundColor: '#15803d', borderColor: '#22c55e' }}
-            >
-              <Check size={13} /> Apply Edit
-            </button>
-            <button
-              onClick={onRejectPending}
-              style={{ ...primaryBtn, flex: 1, backgroundColor: '#3f3f46', borderColor: '#52525b' }}
-            >
-              <X size={13} /> Reject
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Committed Conversational Edit Cards */}
       <div style={{ fontSize: 10, fontWeight: 700, color: '#71717a', letterSpacing: 0.6 }}>
         CONVERSATIONAL EDIT CARDS ({committedConvOps.length})
       </div>
 
-      {committedConvOps.length === 0 && !pendingOp && (
+      {committedConvOps.length === 0 && (
         <div style={{ fontSize: 11, color: '#71717a', padding: '10px 4px', textAlign: 'center' }}>
-          Type a natural-language lighting or compound adjustment command above. All edits are non-destructive and parametric.
+          Ask for a change above. All edits are non-destructive.
         </div>
       )}
 

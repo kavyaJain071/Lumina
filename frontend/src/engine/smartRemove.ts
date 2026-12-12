@@ -465,7 +465,7 @@ export interface SamSegmentationResponse {
   candidates: SamCandidate[];
 }
 
-async function pngBase64ToMaskUint8(
+export async function pngBase64ToMaskUint8(
   pngBase64: string,
   width: number,
   height: number
@@ -603,6 +603,77 @@ async function requestInpaint(body: object, signal?: AbortSignal): Promise<Inpai
 
   const elapsedMs = json.processingTimeMs || Math.max(1, Math.round(performance.now() - t0));
   return { json, engineName, patchCanvas, elapsedMs };
+}
+
+export interface GenerativeEditOptions {
+  layerCanvas: HTMLCanvasElement;
+  layerId: string;
+  mask: Uint8Array;
+  kind: 'replace' | 'add' | 'restyle';
+  prompt: string;
+  label: string;
+  signal?: AbortSignal;
+}
+
+/** Creates new pixels with the diffusion model. There is no fallback: LaMa cannot follow a prompt. */
+export async function runGenerativeEdit(opts: GenerativeEditOptions): Promise<AiEditOperation> {
+  const { layerCanvas, mask, kind, prompt } = opts;
+  const { width, height } = layerCanvas;
+  const validation = validateMaskForInpaint(mask, width, height);
+  if (kind !== 'restyle' && !validation.valid) throw new Error(validation.error || 'Invalid mask');
+
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = width;
+  maskCanvas.height = height;
+  const mctx = maskCanvas.getContext('2d')!;
+  const image = mctx.createImageData(width, height);
+  for (let i = 0; i < mask.length; i++) {
+    image.data.fill(mask[i], i * 4, i * 4 + 3);
+    image.data[i * 4 + 3] = 255;
+  }
+  mctx.putImageData(image, 0, 0);
+
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const { json, patchCanvas, elapsedMs } = await requestInpaint(
+    {
+      imageBase64: layerCanvas.toDataURL('image/png'),
+      maskBase64: maskCanvas.toDataURL('image/png'),
+      dilation: 0,
+      feather: kind === 'restyle' ? 0 : 4,
+      mode: 'quality',
+      task: kind,
+      prompt,
+      seed,
+    },
+    opts.signal
+  );
+  const size = json.inferenceResolution ?? json.region;
+  return {
+    id: crypto.randomUUID(),
+    kind,
+    operationName: opts.label,
+    prompt,
+    enabled: true,
+    targetLayerId: opts.layerId,
+    region: json.region,
+    maskData: new Uint8Array(mask),
+    maskPreviewUrl: createMaskPreviewDataUrl(mask, width, height),
+    maskAreaPercent: validation.areaPercent,
+    segmentationMethod: 'Confirmed by you',
+    inpaintingModel: json.modelUsed ?? 'SDXL',
+    processingMode: 'quality',
+    parameters: { dilation: 0, feather: 4, includeShadow: false },
+    seed,
+    processingTimeMs: elapsedMs,
+    resolutionProcessed: `${size.width}×${size.height}px`,
+    isGenerative: true,
+    aiFootprintEstimate: json.aiFootprintEstimate ?? 'Generative AI on GPU',
+    status: 'completed',
+    variants: [{ id: crypto.randomUUID(), seed, label: 'Result', patchCanvas }],
+    activeVariantIndex: 0,
+    createdAt: Date.now(),
+    ...(kind === 'restyle' && { opacity: 1 }),
+  };
 }
 
 export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promise<AiEditOperation> {

@@ -178,9 +178,11 @@ describe('Phase 7 E2E Integration Workflows', () => {
     }
     const missing = await resolveRegionToMask({ type: 'global', target: 'current_selection' }, canvas, 'audit', null);
     expect([...missing.mask]).toEqual([0, 0]);
-    const guided = planConversationalOperations('Remove the cables and the sign');
-    expect(guided.guidedTargets).toEqual(['Cables', 'Sign']);
-    expect(guided.operations.every(op => op.region.type === 'global' && op.region.target === 'current_selection')).toBe(true);
+    const removal = planConversationalOperations('Remove the cables and the sign');
+    expect(removal.operations.map((op) => op.region)).toEqual([
+      { type: 'object', query: 'cables', plural: true },
+      { type: 'object', query: 'sign' },
+    ]);
   });
   it('feathers a stored layer mask without changing its source pixels', () => {
     const rgba = Uint8ClampedArray.from([0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255]);
