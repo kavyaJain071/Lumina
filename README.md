@@ -87,8 +87,7 @@ language model on your computer.
 Sent to Google: the text you type, your last three edit requests and a short description of the photo
 (scene, subjects, lighting). The photo itself is sent only if you also set
 `GEMINI_VISION_ENABLED=true`. Google may use free-tier content to improve its products; check the
-current terms. Edits read this way name the model under Details. This has been tested with a mocked
-reply, not yet with a real key.
+current terms. Edits read this way name the model under Details. Tested with `gemini-3.5-flash-lite`.
 
 ## Borrowed GPU (optional)
 

@@ -191,7 +191,13 @@ function toPlannedOperation(op: ModelOperation): PlannedOperationItem | null {
     };
   }
 
-  const preset = op.preset ? CONVERSATIONAL_PRESETS[op.preset] : undefined;
+  // Settings the model chose for this request win over a preset it also named,
+  // which can pull the other way ("overcast" is cool, the request may be warm).
+  const ownSettings = [...ADJUSTMENT_KEYS, ...EFFECT_KEYS].some((key) => {
+    const value = op.parameters?.[key];
+    return typeof value === 'number' && Math.abs(value) > 1e-6;
+  });
+  const preset = op.preset && !ownSettings ? CONVERSATIONAL_PRESETS[op.preset] : undefined;
   if (preset) {
     return {
       ...base,
