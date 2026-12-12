@@ -8,7 +8,13 @@ import numpy as np
 import torch
 from PIL import Image
 from app.config import INFERENCE_TIMEOUT_SEC
-from app.services.fill_matching import barely_changed, is_hard_fill, match_surroundings, prepare_new_object
+from app.services.fill_matching import (
+    barely_changed,
+    enlarge_for_generation,
+    is_hard_fill,
+    match_surroundings,
+    prepare_new_object,
+)
 from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
 from app.services.preprocessing import compute_padded_crop_box, encode_image_png_base64
@@ -31,7 +37,7 @@ InpaintTask = Literal["remove", "replace", "add", "restyle"]
 CPU_WATTS = 15
 
 
-NEW_OBJECT_STYLE = ", photorealistic photograph, natural lighting, sharp detail"
+GENERATION_STYLE = ", photorealistic photograph, natural lighting, sharp detail"
 
 class GenerationUnavailable(RuntimeError):
     """New content was asked for and no diffusion model can make it."""
@@ -167,11 +173,19 @@ class InpaintingService:
             sdxl_image, sdxl_mask = crop_rgb, binary_mask
             text = None if task == "remove" else prompt.strip()
             guidance = 1.0 if task == "remove" else 1.8
-            if task == "add":
-                filled, hole = prepare_new_object(original, crop_mask, seed)
+            # A restyle keeps the picture and changes its look.
+            strength = 0.55 if task == "restyle" else 0.99
+            if task in ("add", "replace"):
+                if task == "add":
+                    filled, hole = prepare_new_object(original, crop_mask, seed)
+                    guidance = 2.0
+                else:
+                    filled, hole = enlarge_for_generation(original, crop_mask)
+                    # Below full strength the first step is skipped and what is being
+                    # replaced shows through.
+                    strength, guidance = 1.0, 3.0
                 sdxl_image, sdxl_mask = Image.fromarray(filled, mode="RGB"), Image.fromarray(hole, mode="L")
-                text = text[: 300 - len(NEW_OBJECT_STYLE)] + NEW_OBJECT_STYLE
-                guidance = 2.0
+                text = text[: 300 - len(GENERATION_STYLE)] + GENERATION_STYLE
             try:
                 inpainted_rgb, sdxl_size = sdxl_inpainting.inpaint(
                     sdxl_image,
@@ -179,8 +193,7 @@ class InpaintingService:
                     seed,
                     sdxl_deadline,
                     text,
-                    # A restyle keeps the picture and changes its look.
-                    0.55 if task == "restyle" else 0.99,
+                    strength,
                     guidance,
                     allow_remote,
                 )

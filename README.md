@@ -85,9 +85,13 @@ The AI service used about 2 GB of memory with Grounding DINO, SAM and LaMa loade
 
 The mug failed because SDXL keeps much of what it is handed. For added objects the area is
 now refilled with its surroundings plus noise and enlarged to 1024 px: four tries of four drew a
-cup or glass (not always a mug), at about 11 s and 0.18 Wh each on the GPU. Replacing the sky is
-still weak; at the strength used (0.99) the first of the six steps is skipped. If the model leaves
+cup or glass (not always a mug), at about 11 s and 0.18 Wh each on the GPU. If the model leaves
 an area nearly unchanged, the reply says so instead of "Done".
+
+Replacements now run at full strength (at 0.99 the first of the six steps is skipped and the old
+content shows through), at about 8 to 10 s and 0.11 to 0.14 Wh. Sunset skies and a potted plant
+swapped for a vase of flowers came out well. Limits seen: night and storm skies stay plain
+gradients, and "a blue curtain" came out olive.
 
 ## Gemini for unusual wording (optional)
 

@@ -390,3 +390,26 @@ def test_barely_changed_spots_an_area_the_model_left_alone():
     drawn[40:60, 40:60] = 250
     assert barely_changed(original, faint, mask)
     assert not barely_changed(original, drawn, mask)
+
+
+def test_replacement_runs_at_full_strength_on_an_enlarged_crop(monkeypatch):
+    img, mask = _make_test_scene(640, 480)
+    seen = {}
+
+    def inpaint(image, hole, seed, deadline, prompt, strength, guidance, allow_remote):
+        seen.update(side=max(image.size), prompt=prompt, strength=strength, guidance=guidance)
+        return Image.new("RGB", image.size, (35, 110, 195)), image.size
+
+    monkeypatch.setattr("app.services.inpainting_service.sdxl_inpainting",
+                        SimpleNamespace(inpaint=inpaint, available=lambda allow_remote: True))
+    response = client.post("/inpaint", json={
+        "imageBase64": _img_to_b64(img), "maskBase64": _mask_to_b64(mask),
+        "task": "replace", "prompt": "a sunset",
+    })
+    assert response.status_code == 200, response.text
+    assert seen["side"] == 1024 and seen["strength"] == 1.0 and seen["guidance"] == 3.0
+    assert seen["prompt"].startswith("a sunset, photorealistic")
+    # The patch comes back at the size of the crop, not the size it was drawn at.
+    result = response.json()
+    patch = Image.open(io.BytesIO(base64.b64decode(result["patchPngBase64"].split(",")[-1])))
+    assert patch.size == (result["region"]["width"], result["region"]["height"])
