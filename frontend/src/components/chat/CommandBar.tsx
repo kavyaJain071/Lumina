@@ -104,7 +104,7 @@ export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, se
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Describe your edit…"
+          placeholder={selectionDocId && !conversation.pending ? 'Tap more, or "remove these"' : 'Describe your edit…'}
           aria-label="Describe your edit"
           enterKeyHint="send"
         />
