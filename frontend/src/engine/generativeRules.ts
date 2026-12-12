@@ -49,7 +49,8 @@ export function matchGenerativeRequest(command: string): GenerativeMatch | null 
 
   if (NAMED_ARTIST.test(text)) return { refusal: ARTIST_REFUSAL };
 
-  if (IDENTITY.test(text) && RESHAPE.test(text)) return { refusal: IDENTITY_REFUSAL };
+  const aboutSomeone = IDENTITY.test(text) || /\bmake (?:me|him|her|them|us)\b/.test(text);
+  if (aboutSomeone && RESHAPE.test(text)) return { refusal: IDENTITY_REFUSAL };
 
   const style = text.match(STYLES);
   if (style && /\b(make|turn|convert|style|restyle|paint|render|transform|give)\b/.test(text)) {

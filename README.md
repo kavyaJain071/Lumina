@@ -45,7 +45,7 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps -e SLM_ENABLED=false
 | --- | --- | --- |
 | Find things by name | Grounding DINO tiny | Your computer |
 | Outline them | SAM ViT-B | Your computer |
-| Read requests the rules can't | Qwen2.5-1.5B-Instruct | Your computer |
+| Read requests the rules can't (optional, off by default) | Qwen2.5-1.5B-Instruct | Your computer |
 | Remove objects | Big-LaMa | Your computer |
 | Large or textured removals, new content, restyling | SDXL Inpainting + LCM-LoRA (6 steps) | GPU only |
 
@@ -54,10 +54,25 @@ Licenses are listed in [LICENSES.md](LICENSES.md). No model was trained or fine-
 ## Keeping compute low
 
 - Tone, color and light are calculations in the browser, with no model and no invented pixels.
-- A rule-based parser handles common requests; the language model reads only what it can't.
+- A rule-based parser handles requests. The language model is optional and reads only what the parser can't.
 - Models work on a crop around the edit, not the whole photo.
 - LaMa removes small objects on a CPU; diffusion is used only where it makes a visible difference.
 - SDXL takes 6 steps with LCM-LoRA, in half precision, one job at a time.
+
+## Measured on a laptop without a GPU
+
+AMD Ryzen 7 7730U, 16 GB RAM, Docker with 8 GB, sample photos about 1280 × 850. These are single runs, not averages.
+
+| Step | Time |
+| --- | --- |
+| Tone, color, light and presets | Applied in the browser with no model |
+| Find an object by name, first time on a photo | 19 to 24 s |
+| Find another object on the same photo | 10 to 13 s |
+| Remove a lamp (7% of the photo) with LaMa | 12 s, about 180 J (estimated at 15 W) |
+
+The AI service used about 2 GB of memory with Grounding DINO, SAM and LaMa loaded.
+
+**Why the language model is off.** On this hardware Qwen2.5-1.5B took over 80 seconds per request (and about 6.7 GB at peak in int8). Qwen2.5-0.5B answered in 7 to 11 seconds but often wrongly, for example darkening a sky the request asked to liven up. Set `SLM_ENABLED=true` to try it on a stronger machine. SDXL has not been measured.
 
 ## Borrowed GPU (optional)
 
@@ -124,4 +139,5 @@ The same file receives a `relight` record when you apply a rendered conversation
 
 - No face, identity or age changes, and no living-artist styles.
 - Finding things by name can miss small, unusual or partly hidden objects. Tap or paint them instead.
-- The compute profile (time and memory per edit) still has to be measured on the demo hardware.
+- SDXL on a borrowed GPU, and its time and memory, have not been tested.
+- A removal can leave part of an object behind, such as a lamp's base. Paint it and remove it again.

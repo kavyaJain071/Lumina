@@ -97,9 +97,9 @@ export const CONVERSATIONAL_PRESETS: Record<string, PresetDefinition> = {
     label: 'Morning Light',
     adjustments: {
       temperature: 12,
-      exposure: 0.3,
-      highlights: 8,
-      shadows: 20,
+      exposure: 0.12,
+      highlights: -12,
+      shadows: 16,
       contrast: -6,
       vibrance: 10,
     },

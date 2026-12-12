@@ -216,7 +216,7 @@ export function planConversationalOperations(
 
   // Explicit preset commands start a new plan, even when they include an exclusion.
   if (latestOp?.conversational && singleCheck.action !== 'preset') {
-    if (singleCheck.action === 'refine' && /^less[.!?]*$/.test(text)) {
+    if (singleCheck.action === 'refine' && /^(less|stronger)[.!?]*$/.test(text)) {
       return {
         action: 'refine_plan',
         rawCommand,
@@ -226,7 +226,7 @@ export function planConversationalOperations(
           targetOpId: latestOp.id,
           kind: 'scale_all',
           multiplier: singleCheck.refineDelta?.intensityMultiplier,
-          summary: 'Reduced plan intensity',
+          summary: text.startsWith('less') ? 'Done: a bit less' : 'Done: a bit stronger',
         },
       };
     }
@@ -307,7 +307,7 @@ export function planConversationalOperations(
           targetOpId: latestOp.id,
           kind: 'scale_all',
           multiplier: weaker ? 0.7 : 1.3,
-          summary: weaker ? 'Reduced plan intensity (70%)' : 'Increased plan intensity (130%)',
+          summary: weaker ? 'Done: toned down the last edit' : 'Done: strengthened the last edit',
         },
       };
     }

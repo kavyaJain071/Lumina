@@ -7,7 +7,7 @@
 | Grounding DINO tiny | Finds things in the photo by name | Apache-2.0. [Model](https://huggingface.co/IDEA-Research/grounding-dino-tiny) |
 | Segment Anything ViT-B | Outlines found or tapped objects | Apache-2.0. [Model](https://huggingface.co/facebook/sam-vit-base) |
 | Big-LaMa | Local object removal | Apache-2.0. [Source](https://github.com/advimman/lama), loaded with [simple-lama-inpainting](https://github.com/enesmsahin/simple-lama-inpainting) |
-| Qwen2.5-1.5B-Instruct | Reads requests the rules can't | Apache-2.0. [Model](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) |
+| Qwen2.5-1.5B-Instruct | Reads requests the rules can't (off by default) | Apache-2.0. [Model](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) |
 
 ## Tools
 
