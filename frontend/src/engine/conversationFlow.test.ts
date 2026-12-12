@@ -1,4 +1,5 @@
 /** The path a person actually uses: a typed request through to the edit it produces. */
+import { placeName } from './describe';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationContext, removalDilation, runCommand, Turn } from './conversation';
 import { LocatedInstance, pickInstances } from './locate';
@@ -195,5 +196,13 @@ describe('choosing among matches', () => {
     expect(removalDilation(100)).toBe(4);
     expect(removalDilation(90_000)).toBe(12);
     expect(removalDilation(9_000_000)).toBe(30);
+  });
+});
+
+describe('area names in replies', () => {
+  it('cuts an area with a side but picks a thing with it', () => {
+    expect(placeName('Sky ∩ Left Half')).toBe('the left half of the sky');
+    expect(placeName('Person ∩ Right Half')).toBe('the person on the right');
+    expect(placeName('Entire Image')).toBe('the whole photo');
   });
 });

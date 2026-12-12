@@ -4,7 +4,16 @@ import { PlannedOperationItem } from './operationPlanner';
 export function placeName(regionLabel: string): string {
   if (/^entire image$/i.test(regionLabel)) return 'the whole photo';
   if (/^current selection$|^selected area$/i.test(regionLabel)) return 'the selected area';
-  return `the ${regionLabel.toLowerCase()}`;
+  // A side cuts an area ("the left half of the sky") but picks one of several things
+  // ("the person on the right"), the same way the region resolver treats it.
+  const [area, part] = regionLabel.toLowerCase().split(' ∩ ');
+  if (part && /half|third|quarter|corner|side|center|centre/.test(part)) {
+    if (/^(sky|background|foreground|subject|main subject)$/.test(area)) return `the ${part} of the ${area}`;
+    const side = part.match(/^(left|right|top|bottom) (?:half|third|side)$/)?.[1];
+    if (side === 'left' || side === 'right') return `the ${area} on the ${side}`;
+    return side ? `the ${area} at the ${side}` : `the ${area} in the ${part}`;
+  }
+  return `the ${regionLabel.toLowerCase().replace(/ ∩ /g, ' within ').replace(/ ∪ /g, ' and ')}`;
 }
 
 /** Setting name, word when raised, word when lowered. */
