@@ -66,6 +66,10 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 Use the same `HF_HOME` for download and serving if you set a custom cache. In the editor, select a region with **Smart Remove**, choose **Quality (HQ Diffusion)**, and apply the removal. The Edit Card shows the engine that ran. If CUDA or the cached weights are unavailable, or if SDXL hits its inference deadline or runs out of GPU memory, the card reports LaMa and the fallback reason. See the [model license register](LICENSES.md).
 
+### Record Smart Remove benchmarks
+
+From `backend`, set `$env:LUMINA_BENCHMARK_LOG = 'storage/smart-remove.jsonl'` in PowerShell before running `npm run dev`. With all services running, perform Smart Remove in the editor. Each successful inpainting response appends a JSON line to the specified local file. Use `Get-Content storage/smart-remove.jsonl -Tail 1 | ConvertFrom-Json` to inspect the latest result. The requested mode and actual route appear alongside model metadata, fallback reason, inference-service and gateway timing, patch dimensions, and available compute measurements. The patch dimensions describe the returned patch. Internal inference dimensions, energy and peak VRAM are `null` when the inference service has no measurement. The log contains only benchmark metadata and is disabled unless the path is set.
+
 ## Project files and demo sessions
 
 **Save** downloads a portable `.lumina` file containing the layers and accepted Edit Cards. **Open File** restores it. Legacy project JSON files from a local `backend/storage/projects` directory can also be opened this way.

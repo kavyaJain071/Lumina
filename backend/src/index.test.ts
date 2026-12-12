@@ -1,4 +1,7 @@
 import { describe, expect, it, beforeAll, vi } from 'vitest';
+import { mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SessionStore } from './projectStore.js';
 import request from 'supertest';
 import { createApp } from './index.js';
@@ -152,5 +155,65 @@ describe('Lumina Backend API', () => {
       width: 2, height: 2, rgbaBase64: rgba.toString('base64'), maskBase64: mask.toString('base64'),
     }).expect(400);
     expect(okRes.body.modelUsed).toBeTruthy();
+  });
+
+  it('logs actual Smart Remove routes and keeps inpainting available if logging fails', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'lumina-benchmark-'));
+    const logPath = join(directory, 'smart-remove.jsonl');
+    const payload = { mode: 'quality', imageBase64: 'image-payload', maskBase64: 'mask-payload' };
+    const lama = {
+      route: 'lama', device: 'cpu', modelUsed: 'LaMa', processingTimeMs: 120,
+      fallbackReason: 'SDXL requires CUDA', region: { x: 4, y: 5, width: 96, height: 64 },
+      patchPngBase64: 'patch-payload', aiFootprintEstimate: '~0.015 g CO2eq (Local CPU LaMa)',
+    };
+    const sdxl = {
+      route: 'sdxl', device: 'cuda', modelUsed: 'SDXL Inpaint', processingTimeMs: 850,
+      region: lama.region, patchPngBase64: lama.patchPngBase64,
+      inferenceResolution: { width: 512, height: 384 }, inferenceSteps: 6,
+      peakVramMb: 8200, energyWh: 0.04,
+    };
+    const downstream = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => Response.json(lama))
+      .mockImplementationOnce(async () => Response.json(sdxl))
+      .mockImplementation(async () => Response.json(lama));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', downstream);
+    try {
+      vi.stubEnv('LUMINA_BENCHMARK_LOG', logPath);
+      const client = request(createApp());
+      await client.post('/api/ai/inpaint').send(payload).expect(200, lama);
+      await client.post('/api/ai/inpaint').send(payload).expect(200, sdxl);
+
+      const log = await readFile(logPath, 'utf8');
+      const [localRecord, qualityRecord] = log.trimEnd().split('\n').map((line) => JSON.parse(line));
+      expect(localRecord).toMatchObject({
+        workflow: 'smart-remove', requestedMode: 'quality', route: 'lama', device: 'cpu',
+        fallbackReason: 'SDXL requires CUDA', processingTimeMs: 120, gatewayTimeMs: expect.any(Number),
+        patchResolution: { width: 96, height: 64 }, inferenceResolution: null,
+        peakVramMb: null, energyWh: null, footprintEstimate: lama.aiFootprintEstimate,
+      });
+      expect(qualityRecord).toMatchObject({
+        route: 'sdxl', inferenceResolution: sdxl.inferenceResolution, inferenceSteps: 6,
+        fallbackReason: null, peakVramMb: 8200, energyWh: 0.04,
+      });
+      for (const content of [payload.imageBase64, payload.maskBase64, lama.patchPngBase64]) {
+        expect(log).not.toContain(content);
+      }
+
+      vi.stubEnv('LUMINA_BENCHMARK_LOG', undefined);
+      await request(createApp()).post('/api/ai/inpaint').send(payload).expect(200, lama);
+      expect(await readFile(logPath, 'utf8')).toBe(log);
+      expect(warn).not.toHaveBeenCalled();
+
+      vi.stubEnv('LUMINA_BENCHMARK_LOG', directory);
+      await request(createApp()).post('/api/ai/inpaint').send(payload).expect(200, lama);
+      expect(warn).toHaveBeenCalledWith('Could not write Smart Remove benchmark log.');
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await rm(logPath, { force: true });
+      await rmdir(directory);
+    }
   });
 });

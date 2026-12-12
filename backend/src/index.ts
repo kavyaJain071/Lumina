@@ -4,6 +4,7 @@ import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 import { processInpaintRequest } from './inpaintEngine.js';
 import { SessionStore, isProjectId } from './projectStore.js';
+import { logSmartRemoveBenchmark } from './smartRemoveBenchmark.js';
 
 function validProjectDimensions(width: unknown, height: unknown) {
   return typeof width === 'number' && Number.isSafeInteger(width) && width > 0
@@ -169,6 +170,7 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
   });
 
   const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
+  const benchmarkLogPath = process.env.LUMINA_BENCHMARK_LOG;
 
   app.get('/api/ai/health', async (_req, res) => {
     try {
@@ -283,6 +285,7 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
   app.post('/api/ai/inpaint', async (req, res) => {
     // Full-image requests use the Python inpainting service.
     if (req.body?.imageBase64 && req.body?.maskBase64) {
+      const startedAt = performance.now();
       try {
         const r = await fetch(`${AI_SERVICE_URL}/inpaint`, {
           method: 'POST',
@@ -291,6 +294,9 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
           signal: AbortSignal.timeout(180000),
         });
         const data = await r.json();
+        if (benchmarkLogPath && r.ok) {
+          await logSmartRemoveBenchmark(benchmarkLogPath, req.body.mode, Math.round(performance.now() - startedAt), data);
+        }
         res.status(r.status).json(data);
         return;
       } catch (err) {
