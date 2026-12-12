@@ -71,7 +71,13 @@ export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, se
           )}
         </div>
       )}
-      {conversation.pending && !busy && (
+      {conversation.askingGpu && !busy && (
+        <div className="command-confirm" role="group" aria-label="Send to the GPU service?">
+          <button type="button" className="primary" onClick={() => conversation.answerGpu(true)}>Send</button>
+          <button type="button" onClick={() => conversation.answerGpu(false)}>Don't send</button>
+        </div>
+      )}
+      {conversation.pending && !conversation.askingGpu && !busy && (
         <div className="command-confirm">
           <button type="button" className="primary" onClick={conversation.confirm}>Confirm</button>
           <button type="button" onClick={conversation.cancelPending}>Cancel</button>
