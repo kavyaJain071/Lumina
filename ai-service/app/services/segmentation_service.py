@@ -48,6 +48,22 @@ class SegmentationService:
             "cacheHit": False,
         }
 
+    def mask_from_box(self, img_rgb: Image.Image, box: list[float]) -> np.ndarray:
+        """Best single mask for the object inside `box`, as a uint8 (H, W) array of 0 and 255."""
+        sam_model, processor = model_manager.get_sam()
+        image_embeddings, meta = self._get_embeddings(img_rgb, hash_image(img_rgb))
+        boxes = processor(images=img_rgb, input_boxes=[[box]], return_tensors="pt")["input_boxes"]
+        with torch.no_grad():
+            outputs = sam_model(
+                image_embeddings=image_embeddings,
+                input_boxes=boxes.to(model_manager.device),
+                multimask_output=False,
+            )
+        masks = processor.image_processor.post_process_masks(
+            outputs.pred_masks.cpu(), meta["original_sizes"], meta["reshaped_input_sizes"]
+        )[0][0]
+        return (masks[0].numpy() > 0).astype(np.uint8) * 255
+
     def segment(
         self,
         image_rgba: Image.Image,
