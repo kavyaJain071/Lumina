@@ -4,7 +4,10 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - SLM_ENABLED=${SLM_ENABLED:-true}
+      # Off by default: without a GPU the model takes over a minute or answers wrongly.
+      - SLM_ENABLED=${SLM_ENABLED:-false}
+      # The accelerated downloader can stall on slow connections.
+      - HF_HUB_DISABLE_XET=1
       - GPU_SERVICE_URL=${GPU_SERVICE_URL:-}
       - GPU_SERVICE_TOKEN=${GPU_SERVICE_TOKEN:-}
       - SLM_PROVIDER=${SLM_PROVIDER:-transformers}

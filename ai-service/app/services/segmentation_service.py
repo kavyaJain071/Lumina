@@ -1,12 +1,52 @@
 from collections import OrderedDict
 import time
 from threading import Lock
+import cv2
 import numpy as np
 import torch
 from PIL import Image
 from app.config import EMBEDDING_CACHE_SIZE, SAM_MODEL_ID
 from app.services.model_manager import model_manager
 from app.services.preprocessing import encode_mask_png_base64, hash_image
+
+
+def _corner_fill(mask: np.ndarray, box: list[float]) -> float:
+    """How much of the four corners of `box` the mask covers, from 0 to 1."""
+    x0, y0, x1, y1 = (int(round(v)) for v in box)
+    width, height = max(1, (x1 - x0) // 7), max(1, (y1 - y0) // 7)
+    corners = [
+        mask[top : top + height, left : left + width]
+        for top in (y0, max(y0, y1 - height))
+        for left in (x0, max(x0, x1 - width))
+    ]
+    return float(np.mean([corner.mean() if corner.size else 0.0 for corner in corners]))
+
+
+def choose_box_mask(masks: list[np.ndarray], scores: np.ndarray, box: list[float]) -> int:
+    """Picks the candidate that is the object in `box` rather than what is behind it.
+
+    A detection box fits its object tightly, so an object rarely fills the corners of
+    the box while the wall or window behind a thin object does.
+    """
+    values = [float(score) - 0.3 * _corner_fill(mask, box) for mask, score in zip(masks, scores)]
+    return int(np.argmax([value if mask.any() else -np.inf for value, mask in zip(values, masks)]))
+
+
+def remove_specks(mask: np.ndarray) -> np.ndarray:
+    """Drops stray islands and fills pinholes in a 0/255 mask."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), connectivity=8)
+    if count <= 1:
+        return mask
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    kept = 1 + np.flatnonzero(areas >= max(4, 0.03 * areas.max()))
+    result = np.isin(labels, kept).astype(np.uint8)
+
+    holes, hole_labels, hole_stats, _ = cv2.connectedComponentsWithStats(1 - result, connectivity=4)
+    pinhole = max(4, 0.005 * result.sum())
+    for hole in range(1, holes):
+        if hole_stats[hole, cv2.CC_STAT_AREA] <= pinhole:
+            result[hole_labels == hole] = 1
+    return result * 255
 
 
 class SegmentationService:
@@ -57,12 +97,14 @@ class SegmentationService:
             outputs = sam_model(
                 image_embeddings=image_embeddings,
                 input_boxes=boxes.to(model_manager.device),
-                multimask_output=False,
+                multimask_output=True,
             )
         masks = processor.image_processor.post_process_masks(
             outputs.pred_masks.cpu(), meta["original_sizes"], meta["reshaped_input_sizes"]
         )[0][0]
-        return (masks[0].numpy() > 0).astype(np.uint8) * 255
+        candidates = [mask.numpy() > 0 for mask in masks]
+        best = choose_box_mask(candidates, outputs.iou_scores.cpu().numpy()[0][0], box)
+        return remove_specks(candidates[best].astype(np.uint8) * 255)
 
     def segment(
         self,
