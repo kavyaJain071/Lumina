@@ -1,7 +1,11 @@
+import base64
+import io
+import os
 from math import ceil
 from threading import Lock
 from time import monotonic
 
+import httpx
 import torch
 from PIL import Image
 
@@ -9,6 +13,11 @@ from PIL import Image
 SDXL_MODEL_ID = "diffusers/stable-diffusion-xl-1.0-inpainting-0.1"
 SDXL_LORA_ID = "latent-consistency/lcm-lora-sdxl"
 SDXL_STEPS = 6
+REMOVAL_PROMPT = "Clean natural background, seamless continuation of the surrounding textures, no objects"
+
+
+def remote_gpu_url() -> str:
+    return os.environ.get("GPU_SERVICE_URL", "").strip().rstrip("/")
 
 
 class SdxlUnavailable(RuntimeError):
@@ -42,14 +51,53 @@ def _load_pipeline():
     return pipeline
 
 
+def _png(image: Image.Image) -> str:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
 class SdxlInpainting:
     def __init__(self) -> None:
         self._pipeline = None
         self._lock = Lock()
+        self.last_remote_stats: dict = {}
+
+    def available(self, allow_remote: bool = False) -> bool:
+        return (allow_remote and bool(remote_gpu_url())) or torch.cuda.is_available()
+
+    def _inpaint_remote(
+        self, image: Image.Image, mask: Image.Image, seed: int, deadline: float,
+        prompt: str | None, strength: float, guidance: float,
+    ) -> tuple[Image.Image, tuple[int, int]]:
+        try:
+            response = httpx.post(
+                f"{remote_gpu_url()}/sdxl",
+                headers={"Authorization": f"Bearer {os.environ.get('GPU_SERVICE_TOKEN', '').strip()}"},
+                json={
+                    "imageBase64": _png(image), "maskBase64": _png(mask), "seed": seed,
+                    "prompt": prompt, "strength": strength, "guidance": guidance,
+                },
+                timeout=max(5.0, deadline - monotonic()),
+            )
+            response.raise_for_status()
+            data = response.json()
+            result = Image.open(io.BytesIO(base64.b64decode(data["imageBase64"]))).convert("RGB")
+        except httpx.TimeoutException as exc:
+            raise SdxlDeadlineExceeded("The GPU service took too long") from exc
+        except (httpx.HTTPError, KeyError, ValueError, OSError) as exc:
+            raise SdxlUnavailable("The GPU service could not be reached or refused the request") from exc
+        self.last_remote_stats = {k: data.get(k) for k in ("gpuSeconds", "peakVramMb", "energyWh")}
+        return result.resize(image.size, Image.Resampling.LANCZOS), (data["width"], data["height"])
 
     def inpaint(
-        self, image: Image.Image, mask: Image.Image, seed: int, deadline: float
+        self, image: Image.Image, mask: Image.Image, seed: int, deadline: float,
+        prompt: str | None = None, strength: float = 0.99, guidance: float = 1.0,
+        allow_remote: bool = False,
     ) -> tuple[Image.Image, tuple[int, int]]:
+        # The photo leaves this machine only when the request says the person agreed.
+        if allow_remote and remote_gpu_url():
+            return self._inpaint_remote(image, mask, seed, deadline, prompt, strength, guidance)
         if not torch.cuda.is_available():
             raise SdxlUnavailable("SDXL requires CUDA")
         if not self._lock.acquire(timeout=max(0.0, deadline - monotonic())):
@@ -78,13 +126,13 @@ class SdxlInpainting:
             scale = min(1024, max(512, longest_side)) / longest_side
             width, height = (max(64, ceil(side * scale / 8) * 8) for side in image.size)
             result = self._pipeline(
-                prompt="Clean natural background, seamless continuation of the surrounding textures, no objects",
+                prompt=prompt or REMOVAL_PROMPT,
                 image=image.resize((width, height), Image.Resampling.LANCZOS),
                 mask_image=mask.resize((width, height), Image.Resampling.NEAREST),
                 width=width,
                 height=height,
-                strength=1.0,
-                guidance_scale=1.0,
+                strength=strength,
+                guidance_scale=guidance,
                 num_inference_steps=SDXL_STEPS,
                 generator=torch.Generator(device="cpu").manual_seed(seed),
                 callback_on_step_end=on_step_end,
