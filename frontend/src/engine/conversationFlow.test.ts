@@ -1,5 +1,6 @@
 /** The path a person actually uses: a typed request through to the edit it produces. */
 import { placeName } from './describe';
+import { planConversationalOperations } from './operationPlanner';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationContext, removalDilation, runCommand, Turn } from './conversation';
 import { LocatedInstance, pickInstances } from './locate';
@@ -204,5 +205,17 @@ describe('area names in replies', () => {
     expect(placeName('Sky ∩ Left Half')).toBe('the left half of the sky');
     expect(placeName('Person ∩ Right Half')).toBe('the person on the right');
     expect(placeName('Entire Image')).toBe('the whole photo');
+  });
+});
+
+describe('follow-ups in everyday words', () => {
+  const previous = [{ id: 'last', conversational: { subOperations: [] } }] as never;
+  const read = (command: string) => planConversationalOperations(command, { previousConversationalOps: previous });
+
+  it.each(['less', 'a bit less', "that's too much", 'more', 'a little more'])('refines the last edit for "%s"', (command) => {
+    const plan = read(command);
+    expect(plan.action).toBe('refine_plan');
+    expect(plan.refinement?.targetOpId).toBe('last');
+    expect(plan.refinement?.multiplier! > 1).toBe(/more/.test(command));
   });
 });

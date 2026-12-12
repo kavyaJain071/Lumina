@@ -9,7 +9,7 @@ const STOP = new Set(
     'more less pop stand look looks looking feel on in at to of from by with and or but a an the bit little slightly ' +
     'very much too is are be appear blurry sharp colorful saturated natural out off up down as unchanged alone ' +
     'completely entirely please just only also then so here there some stronger weaker intense bigger smaller ' +
-    'larger higher lower').split(' ')
+    'larger higher lower next near beside behind under above between feels feel hard dull boring lifeless life punch').split(' ')
 );
 
 /** Words that are never the name of an object to find. */

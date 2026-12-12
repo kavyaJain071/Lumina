@@ -34,7 +34,7 @@ npm run build                                    # tsc -b && vite build (this is
 npm test                                         # vitest run
 npx vitest run src/engine/selection.test.ts      # one file
 npx vitest run -t "parses lighting presets"      # one test by name
-npx tsx bench/command-accuracy.ts                # FR-21 parser benchmark, target 90%
+npm run bench:commands                           # everyday and FR-21 parser benchmarks, target 90%
 
 # backend/ (Express on :4000)
 npm install
@@ -54,7 +54,7 @@ docker compose up --build
 
 No linter is configured. The `test_real_*` and health tests in `ai-service` load real SAM and LaMa weights, downloading them on first run. SDXL tests use mocks.
 
-Only Docker Compose reads the root `.env` (template: `.env.example`). For local runs, export the variables in the shell that starts uvicorn. `SLM_ENABLED` defaults to false in code but true in Compose and `.env.example`. `GPU_SERVICE_URL`/`GPU_SERVICE_TOKEN` send SDXL jobs to `app/gpu_worker.py` (`gpu/lumina_gpu.ipynb`). SDXL needs CUDA, `requirements-sdxl.txt` and pre-downloaded weights (`local_files_only=True`); the download commands are in the README.
+Only Docker Compose reads the root `.env` (template: `.env.example`). For local runs, export the variables in the shell that starts uvicorn. `SLM_ENABLED` defaults to false everywhere: on a CPU the 1.5B model takes over 80 s per request and the 0.5B model answers wrongly, so improve the rule parser (`wording.ts`) before relying on it. `GPU_SERVICE_URL`/`GPU_SERVICE_TOKEN` send SDXL jobs to `app/gpu_worker.py` (`gpu/lumina_gpu.ipynb`). SDXL needs CUDA, `requirements-sdxl.txt` and pre-downloaded weights (`local_files_only=True`); the download commands are in the README.
 
 ## Architecture
 

@@ -54,6 +54,17 @@ const CASES: Case[] = [
   ['make me look younger', 'refuse'],
   ['change the eye color to blue', 'refuse'],
   ['paint it in the style of Banksy', 'refuse'],
+  ['the sky feels dull, give it some life', 'adjust', 'sky'],
+  ['the sky is boring', 'adjust', 'sky'],
+  ['give the grass some life', 'adjust', 'grass'],
+  ['the car should stand out', 'adjust', 'car'],
+  ['the laptop is hard to see', 'adjust', 'laptop'],
+  ['i can barely see the dog', 'adjust', 'dog'],
+  ['make it feel like a cozy evening', 'adjust', 'all'],
+  ['it feels cold', 'adjust', 'all'],
+  ['it needs more punch', 'adjust', 'all'],
+  ['can you get rid of that plant next to the laptop', 'remove', 'plant'],
+  ['make me look younger', 'refuse'],
 ];
 
 function place(spec: RegionSpec): string {
