@@ -1,19 +1,21 @@
 import { isDeepStrictEqual } from 'node:util';
+import { planAiEditorActions } from '../src/engine/aiActionPlanner';
 import { planConversationalOperations, type PlannedOperationItem } from '../src/engine/operationPlanner';
 import type { AiEditOperation, BasicAdjustments, RegionSpec, SemanticTarget, SpatialTarget } from '../src/engine/types';
+import { isVisualQuestion } from '../src/engine/visualContext';
 
 type ExpectedOperation = Pick<PlannedOperationItem, 'operationType'> & {
-  region?: RegionSpec;
+  region: RegionSpec;
   regionLabel?: string;
   parameters?: Partial<Record<keyof BasicAdjustments, number | 'positive' | 'negative' | 'small positive'>>;
   direction?: NonNullable<PlannedOperationItem['lighting']>['direction'];
 };
 
 type ExpectedResult =
-  | { operations: ExpectedOperation[] }
+  | { operations: ExpectedOperation[]; guidedTargets?: string[] }
   | { action: 'undo' | 'redo' }
   | { refinement: 'warmer' | 'weaker' }
-  | { clarification: 'ambiguous' | 'policy' };
+  | { clarification: 'ambiguous' | 'ambiguous target' | 'policy' | 'unsupported' };
 
 interface BenchmarkCase {
   command: string;
@@ -51,14 +53,14 @@ const appendix: BenchmarkCase[] = [
   plan('Lift the shadows on the subject', 'shadows', semantic('subject'), { shadows: 'positive' }),
   { command: 'Light from the top left', expected: { operations: [{ operationType: 'directional_light', region: whole, direction: 'top_left' }] } },
   plan('Brighten the bottom third of the image', 'exposure', spatial('bottom_third'), { exposure: 'positive' }),
-  { command: 'Remove the cables and the sign', expected: { operations: [
-    { operationType: 'smart_remove', regionLabel: 'Cables' },
-    { operationType: 'smart_remove', regionLabel: 'Sign' },
+  { command: 'Remove the cables and the sign', expected: { guidedTargets: ['Cables', 'Sign'], operations: [
+    { operationType: 'smart_remove', region: selection, regionLabel: 'Cables' },
+    { operationType: 'smart_remove', region: selection, regionLabel: 'Sign' },
   ] } },
   plan('Make the sky more dramatic', 'preset:Dramatic Lighting', sky, { contrast: 'positive', exposure: 'negative' }),
   { command: 'Cool the shadows, warm the highlights', expected: { operations: [
-    { operationType: 'temperature', regionLabel: 'Shadows', parameters: { temperature: 'negative' } },
-    { operationType: 'temperature', regionLabel: 'Highlights', parameters: { temperature: 'positive' } },
+    { operationType: 'temperature', region: { type: 'tonal', target: 'shadows' }, parameters: { temperature: 'negative' } },
+    { operationType: 'temperature', region: { type: 'tonal', target: 'highlights' }, parameters: { temperature: 'positive' } },
   ] } },
   { command: 'Fix it', expected: { clarification: 'ambiguous' } },
   { command: 'Make me look 10 years younger', expected: { clarification: 'policy' } },
@@ -75,6 +77,21 @@ const variants: BenchmarkCase[] = [
   plan('Apply Neon Night', 'preset:Neon Night', whole),
   plan('Please remove the PERSON on the LEFT', 'smart_remove', combine('intersect', semantic('person'), spatial('left_half'))),
   { command: 'Redo that', expected: { action: 'redo' }, context: 'previous edit' },
+];
+
+// Appendix A leaves rows 21–30 open. Section 11.1 requires five ambiguous and
+// five invalid inputs, including the two already specified in the Appendix.
+const prdVariants: BenchmarkCase[] = [
+  plan('Uh, please make the SKY a little brighter?', 'exposure', sky, { exposure: 0.25 }),
+  plan('Apply mornng light, but keep the sky unchanged', 'preset:Morning Light', noSky),
+  { command: 'Do something to the sky', expected: { clarification: 'ambiguous' } },
+  { command: 'Can you improve the left half?', expected: { clarification: 'ambiguous' } },
+  { command: 'Make the photo feel different', expected: { clarification: 'ambiguous' } },
+  { command: 'Remove it', expected: { clarification: 'ambiguous target' } },
+  { command: 'Turn the dog into a spaceship', expected: { clarification: 'unsupported' } },
+  { command: 'Replace the sky with a mountain range', expected: { clarification: 'unsupported' } },
+  { command: 'Add a car in the driveway', expected: { clarification: 'unsupported' } },
+  { command: 'Draw a dragon over the image', expected: { clarification: 'unsupported' } },
 ];
 
 const previousEdit: AiEditOperation = {
@@ -115,7 +132,7 @@ const previousEdit: AiEditOperation = {
 
 function operationMatches(actual: PlannedOperationItem, expected: ExpectedOperation): boolean {
   if (actual.operationType !== expected.operationType) return false;
-  if (expected.region && !isDeepStrictEqual(actual.region, expected.region)) return false;
+  if (!isDeepStrictEqual(actual.region, expected.region)) return false;
   if (expected.regionLabel && actual.regionLabel !== expected.regionLabel) return false;
   if (expected.direction && actual.lighting?.direction !== expected.direction) return false;
   return Object.entries(expected.parameters ?? {}).every(([key, value]) => {
@@ -131,6 +148,7 @@ function operationMatches(actual: PlannedOperationItem, expected: ExpectedOperat
 function matches(actual: ReturnType<typeof planConversationalOperations>, expected: ExpectedResult): boolean {
   if ('operations' in expected) {
     return actual.action === 'plan' && actual.operations.length === expected.operations.length &&
+      isDeepStrictEqual(actual.guidedTargets, expected.guidedTargets) &&
       expected.operations.every((op, index) => operationMatches(actual.operations[index], op));
   }
   if ('action' in expected) return actual.action === expected.action;
@@ -141,33 +159,56 @@ function matches(actual: ReturnType<typeof planConversationalOperations>, expect
       ? refinement.paramKey === 'temperature' && ((refinement.delta ?? 0) > 0 || (refinement.multiplier ?? 0) > 1)
       : refinement.kind === 'scale_all' && (refinement.multiplier ?? 1) < 1;
   }
-  if (actual.action !== 'clarify') return false;
+  if (actual.action !== 'clarify' || actual.operations.length !== 0) return false;
   const question = actual.clarificationQuestion ?? '';
-  return expected.clarification === 'policy'
-    ? /\b(identity|age|policy)\b/i.test(question)
-    : question.length > 0;
-}
-
-const cases = [...appendix, ...variants];
-let passed = 0;
-let appendixPassed = 0;
-for (const [index, item] of cases.entries()) {
-  const actual = planConversationalOperations(item.command, {
-    hasActiveSelection: item.context === 'selection',
-    previousConversationalOps: item.context === 'previous edit' ? [previousEdit] : [],
-  });
-  const pass = matches(actual, item.expected);
-  if (pass) {
-    passed++;
-    if (index < appendix.length) appendixPassed++;
-  }
-  console.log(`${index + 1}. ${pass ? 'PASS' : 'MISS'} ${item.command}`);
-  if (!pass) {
-    console.log('  Expected', JSON.stringify(item.expected));
-    console.log('  Actual', JSON.stringify({ action: actual.action, operations: actual.operations, refinement: actual.refinement, clarification: actual.clarificationQuestion }));
+  switch (expected.clarification) {
+    case 'policy': return /\bage and identity edits are outside\b/i.test(question);
+    case 'ambiguous target': return /\bselect the object\b/i.test(question);
+    case 'unsupported': return /\bhandles parametric lighting\b/i.test(question);
+    case 'ambiguous': return /\btry specifying brightness\b/i.test(question);
   }
 }
 
-const accuracy = passed / cases.length;
-console.log(`\nAppendix A: ${appendixPassed}/${appendix.length}. Proposed variants: ${passed - appendixPassed}/${variants.length}.`);
-console.log(`FR-21 command accuracy: ${passed}/${cases.length} (${(accuracy * 100).toFixed(1)}%). Target: 90% (${accuracy >= 0.9 ? 'met' : 'not met'}).`);
+function runCases(cases: BenchmarkCase[], offset = 0): number {
+  let passed = 0;
+  for (const [index, item] of cases.entries()) {
+    if (isVisualQuestion(item.command)) {
+      console.log(`${offset + index + 1}. MISS ${item.command} (routed to visual questions)`);
+      continue;
+    }
+    const editorPlan = planAiEditorActions(item.command, { width: 160, height: 120 });
+    if (editorPlan.commands.length > 0) {
+      console.log(`${offset + index + 1}. MISS ${item.command} (routed to editor actions: ${editorPlan.summary})`);
+      continue;
+    }
+    const actual = planConversationalOperations(item.command, {
+      hasActiveSelection: item.context === 'selection',
+      previousConversationalOps: item.context === 'previous edit' ? [previousEdit] : [],
+    });
+    const pass = matches(actual, item.expected);
+    if (pass) passed++;
+    console.log(`${offset + index + 1}. ${pass ? 'PASS' : 'MISS'} ${item.command}`);
+    if (!pass) {
+      console.log('  Expected', JSON.stringify(item.expected));
+      console.log('  Actual', JSON.stringify(actual));
+    }
+  }
+  return passed;
+}
+
+function reportScore(label: string, passed: number, total: number): void {
+  const accuracy = passed / total;
+  const metTarget = accuracy >= 0.9;
+  console.log(`${label}: ${passed}/${total} (${(accuracy * 100).toFixed(1)}%). Target: 90% (${metTarget ? 'met' : 'not met'}).`);
+  if (!metTarget) process.exitCode = 1;
+}
+
+console.log('Appendix A');
+const appendixPassed = runCases(appendix);
+console.log(`\nAppendix A: ${appendixPassed}/${appendix.length}.\n\nOriginal variants`);
+const variantsPassed = runCases(variants, appendix.length);
+reportScore('Original FR-21 benchmark', appendixPassed + variantsPassed, appendix.length + variants.length);
+
+console.log('\nPRD §11.1 variants');
+const prdVariantsPassed = runCases(prdVariants, appendix.length);
+reportScore('PRD FR-21 benchmark', appendixPassed + prdVariantsPassed, appendix.length + prdVariants.length);

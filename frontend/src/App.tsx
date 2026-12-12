@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { AdjustmentsPanel } from './components/AdjustmentsPanel';
 import { CanvasViewport, CropRect } from './components/CanvasViewport';
@@ -44,7 +44,7 @@ import {
   transformLayerInDoc,
   updateTextLayerInDoc,
 } from './engine/editorActions';
-import { planConversationalOperations } from './engine/operationPlanner';
+import { planConversationalOperations, replaceRelightMask } from './engine/operationPlanner';
 import { combineRegionMasks, resolveRegionToMask } from './engine/regionResolver';
 import {
   fetchProvidersStatus,
@@ -261,17 +261,86 @@ export default function App() {
   const [convAnswer, setConvAnswer] = useState<string | null>(null);
   const [convError, setConvError] = useState<string | null>(null);
   const [convPendingOpId, setConvPendingOpId] = useState<string | null>(null);
+  const [benchmarkEnabled, setBenchmarkEnabled] = useState(false);
+  const relightMeasurementRef = useRef<{ op: AiEditOperation; processingTimeMs: number } | null>(null);
+  const onRelightMeasured = useCallback((op: AiEditOperation, processingTimeMs: number) => {
+    relightMeasurementRef.current = { op, processingTimeMs };
+  }, []);
+  const [relightDraft, setRelightDraft] = useState<{
+    docId: string;
+    opId: string;
+    subId?: string;
+    original: Uint8Array;
+    mask: Uint8Array;
+  } | null>(null);
   const convAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     fetchSlmStatus().then(setSlmStatus);
     fetchProvidersStatus().then(setProviderStatus);
+    fetch('/api/benchmarks/status')
+      .then(async (response) => {
+        if (response.ok) setBenchmarkEnabled((await response.json()).enabled === true);
+      })
+      .catch(() => {});
   }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addLayerInputRef = useRef<HTMLInputElement>(null);
 
   const activeDoc = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  const acceptRelightMeasurement = (op: AiEditOperation, action: 'apply' | 'refine-mask'): number | undefined => {
+    const measurement = relightMeasurementRef.current;
+    if (!activeDoc || measurement?.op !== op) return;
+    relightMeasurementRef.current = null;
+    const processingTimeMs = Math.round(measurement.processingTimeMs * 100) / 100;
+    const executionType = op.conversational?.executionType;
+    if (benchmarkEnabled && (executionType === 'parametric' || executionType === 'ai-assisted')) {
+      void fetch('/api/benchmarks/relight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action, executionType, processingTimeMs, resolution: { width: activeDoc.width, height: activeDoc.height },
+        }),
+      }).catch(() => {});
+    }
+    return processingTimeMs;
+  };
+  useEffect(() => {
+    setRelightDraft(null);
+  }, [activeDoc?.id, activeDoc?.width, activeDoc?.height]);
+
+  const relightPreview = useMemo(() => {
+    if (!activeDoc || !relightDraft || relightDraft.docId !== activeDoc.id || convPendingOpId ||
+        rightTab !== 'ai' || aiSubTab !== 'conversational') return null;
+    const op = activeDoc.aiOperations?.find((item) => item.id === relightDraft.opId);
+    if (!op || !activeDoc.layers.some((layer) => layer.id === op.targetLayerId)) return null;
+    const sub = op.conversational?.subOperations?.find((item) => item.id === relightDraft.subId);
+    const maskSource = relightDraft.subId ? sub?.maskData : op.maskData;
+    if (maskSource !== relightDraft.original || maskSource.length !== activeDoc.width * activeDoc.height) return null;
+
+    const { mask } = relightDraft;
+    const { width, height } = activeDoc;
+    const selection = combineSelections(null, mask, width, height, 'replace');
+    const changed = mask !== maskSource && mask.some((value, i) => value !== maskSource[i]);
+    const result = changed ? replaceRelightMask(op, relightDraft.subId, {
+      maskData: mask,
+      maskPreviewUrl: createMaskPreviewDataUrl(mask, width, height),
+      maskAreaPercent: validateMaskForInpaint(mask, width, height).areaPercent,
+      segmentationMethod: 'Refined Region Mask',
+    }) : op;
+    return {
+      source: op,
+      result,
+      subLabel: sub?.label,
+      canApply: selection !== null && result !== op,
+      doc: { ...replaceAiOperation(activeDoc, op.id, result), selection },
+    };
+  }, [activeDoc, relightDraft, convPendingOpId, rightTab, aiSubTab]);
+  const measuredRelightOpId = convPendingOpId ?? (relightPreview?.canApply ? relightPreview.result.id : undefined);
+  useEffect(() => {
+    if (!measuredRelightOpId) relightMeasurementRef.current = null;
+  }, [measuredRelightOpId]);
   useEffect(() => {
     setGuided(null);
     srSegAbortRef.current?.abort();
@@ -1168,6 +1237,7 @@ export default function App() {
         <LeftToolbar
           activeTool={activeTool}
           onSelectTool={(tool) => {
+            if (tool !== 'hand' && tool !== 'zoom') setRelightDraft(null);
             setActiveTool(tool);
             if (tool === 'smart-remove') {
               setRightTab('ai');
@@ -1190,8 +1260,10 @@ export default function App() {
 
         {activeDoc ? (
           <CanvasViewport
-            doc={activeDoc}
-            activeTool={activeTool}
+            doc={relightPreview?.doc ?? activeDoc}
+            measuredRelightOpId={measuredRelightOpId}
+            onRelightMeasured={onRelightMeasured}
+            activeTool={relightPreview && activeTool !== 'hand' && activeTool !== 'zoom' ? 'none' : activeTool}
             editingMask={editingMask}
             brush={brush}
             selectionMode={selectionMode}
@@ -1223,7 +1295,7 @@ export default function App() {
             }
             onPickColor={pickColor}
             onDropFiles={handleOpenImageFiles}
-            showSelectionMaskOverlay={srShowMaskOverlay}
+            showSelectionMaskOverlay={Boolean(relightPreview) || srShowMaskOverlay}
             smartRemoveStatus={
               srSegmenting || srProcessing
                 ? {
@@ -1693,6 +1765,7 @@ export default function App() {
                       errorMsg={convError}
                       pendingOpId={convPendingOpId}
                       onSubmitCommand={async (cmd) => {
+                        setRelightDraft(null);
                         setGuided(null);
                         if (!activeLayer?.canvas) {
                           setConvError('Select a raster image layer first.');
@@ -2080,7 +2153,7 @@ export default function App() {
                             processingMode: 'balanced',
                             parameters: { dilation: 0, feather: 0, includeShadow: false },
                             seed: 0,
-                            processingTimeMs: 1,
+                            processingTimeMs: 0,
                             resolutionProcessed: `${activeDoc.width}×${activeDoc.height}px`,
                             isGenerative: false,
                             aiFootprintEstimate: anyAiMask
@@ -2149,6 +2222,7 @@ export default function App() {
                         if (!convPendingOpId) return;
                         const acceptedId = convPendingOpId;
                         const acceptedOp = activeDoc.aiOperations?.find((o) => o.id === acceptedId);
+                        const processingTimeMs = acceptedOp && acceptRelightMeasurement(acceptedOp, 'apply');
                         setConvPendingOpId(null);
                         setConvStage('Applied');
                         updateActiveDoc(
@@ -2157,7 +2231,11 @@ export default function App() {
                             selection: null,
                             aiOperations: (d.aiOperations ?? []).map((o) =>
                               o.id === acceptedId && o.conversational
-                                ? { ...o, conversational: { ...o.conversational, isPreview: false } }
+                                ? {
+                                    ...o,
+                                    processingTimeMs: processingTimeMs ?? o.processingTimeMs,
+                                    conversational: { ...o.conversational, isPreview: false },
+                                  }
                                 : o
                             ),
                           }),
@@ -2197,11 +2275,12 @@ export default function App() {
                           selection: nextSel,
                           aiOperations: (d.aiOperations ?? []).map((o) =>
                             o.id === convPendingOpId
-                              ? {
-                                  ...o,
+                              ? replaceRelightMask(o, undefined, {
                                   maskData: morphed,
                                   maskPreviewUrl: createMaskPreviewDataUrl(morphed, activeDoc.width, activeDoc.height),
-                                }
+                                  maskAreaPercent: validateMaskForInpaint(morphed, activeDoc.width, activeDoc.height).areaPercent,
+                                  segmentationMethod: 'Refined Region Mask',
+                                })
                               : o
                           ),
                         }));
@@ -2290,14 +2369,42 @@ export default function App() {
                       onLoadMaskFromOp={(opId, subId) => {
                         const op = activeDoc.aiOperations?.find((o) => o.id === opId);
                         if (!op) return;
-                        const sub = subId
-                          ? op.conversational?.subOperations?.find((s) => s.id === subId)
-                          : undefined;
+                        const subs = op.conversational?.subOperations;
+                        const sub = subId ? subs?.find((s) => s.id === subId) : subs?.[0];
                         const targetMask = sub ? sub.maskData : op.maskData;
+                        if (op.kind === 'relight' && op.conversational && !op.conversational.isPreview && !convPendingOpId &&
+                            targetMask.length === activeDoc.width * activeDoc.height) {
+                          setRelightDraft({
+                            docId: activeDoc.id, opId, subId: sub?.id, original: targetMask, mask: targetMask,
+                          });
+                          return;
+                        }
                         const sel = combineSelections(null, targetMask, activeDoc.width, activeDoc.height, 'replace');
                         if (sel) {
                           updateActiveDoc((d) => ({ ...d, selection: sel }), 'Load Region Mask');
                         }
+                      }}
+                      maskRefinement={relightPreview && relightDraft ? {
+                        opId: relightDraft.opId, subLabel: relightPreview.subLabel, canApply: relightPreview.canApply,
+                      } : null}
+                      onMorphRefinement={(delta) => setRelightDraft((draft) => draft && ({
+                        ...draft, mask: morphMask(draft.mask, activeDoc.width, activeDoc.height, delta),
+                      }))}
+                      onCancelRefinement={() => setRelightDraft(null)}
+                      onApplyRefinement={() => {
+                        if (!relightPreview?.canApply) return;
+                        const renderedOp = relightPreview.doc.aiOperations?.find((op) => op.id === relightPreview.source.id);
+                        const processingTimeMs = renderedOp && acceptRelightMeasurement(renderedOp, 'refine-mask');
+                        const result = processingTimeMs === undefined
+                          ? relightPreview.result : { ...relightPreview.result, processingTimeMs };
+                        setTabs((current) => current.map((doc) => {
+                          if (doc.id !== activeDoc.id || !doc.aiOperations?.includes(relightPreview.source)) return doc;
+                          return pushHistory(
+                            replaceAiOperation(doc, relightPreview.source.id, result),
+                            'Update Relight Mask'
+                          );
+                        }));
+                        setRelightDraft(null);
                       }}
                       onDeleteOperation={(opId) =>
                         updateActiveDoc(

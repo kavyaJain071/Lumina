@@ -75,6 +75,18 @@ input[type='range'] {
   flex-shrink: 0;
 }
 
+.lumina-relight-refinement {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.lumina-relight-refinement > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
 .lumina-tools {
   width: 44px;
   background: #202024;
@@ -171,6 +183,14 @@ input[type='range'] {
 
   .lumina-smart-remove :is(button, select) {
     min-height: 36px;
+  }
+
+  .lumina-conversational :is(button, select, input[type='range']) {
+    min-height: 44px;
+  }
+
+  .lumina-conversational .lumina-edit-card-actions > button {
+    min-width: 44px;
   }
 }
 
