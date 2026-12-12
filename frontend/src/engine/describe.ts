@@ -28,18 +28,23 @@ function joinWords(words: string[]): string {
   return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
 }
 
-export function describeOperation(item: PlannedOperationItem): string {
-  const place = placeName(item.regionLabel);
-  if (item.presetName) return `a ${item.presetName} look on ${place}`;
+function changes(item: PlannedOperationItem): string[] {
+  if (item.presetName) return [`a ${item.presetName} look`];
   const values: Record<string, number | undefined> = { ...item.parameters, ...item.effects };
   let words = [
     ...new Set(WORDS.filter(([key]) => values[key]).map(([key, up, down]) => (values[key]! > 0 ? up : down))),
   ];
   if (values.saturation === -100) words = words.map((w) => (w === 'muted color' ? 'black and white' : w));
   if (item.lighting) words.push(`light from the ${item.lighting.direction.replace('_', ' ')}`);
-  return `${joinWords(words) || 'an adjustment'} on ${place}`;
+  return words.length ? words : ['an adjustment'];
 }
 
 export function describeEdits(items: PlannedOperationItem[]): string {
-  return `Done: ${items.map(describeOperation).join('; ')}.`;
+  // "warmer and brighter on the sky", not one sentence part per setting.
+  const byPlace = new Map<string, string[]>();
+  for (const item of items) {
+    const place = placeName(item.regionLabel);
+    byPlace.set(place, [...new Set([...(byPlace.get(place) ?? []), ...changes(item)])]);
+  }
+  return `Done: ${[...byPlace].map(([place, words]) => `${joinWords(words)} on ${place}`).join('; ')}.`;
 }

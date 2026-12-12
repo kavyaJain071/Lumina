@@ -77,6 +77,12 @@ import {
   ToolId,
 } from './engine/types';
 
+const SAMPLES = [
+  { file: 'desk.jpg', label: 'Desk' },
+  { file: 'beach.jpg', label: 'Beach' },
+  { file: 'lake.jpg', label: 'Lake' },
+];
+
 export default function App() {
   const [tabs, setTabs] = useState<DocumentTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('');
@@ -168,7 +174,11 @@ export default function App() {
     let timer: number | undefined;
     let stopped = false;
     const check = async () => {
-      const reachable = await fetch('/api/ai/slm/status').then((r) => r.ok, () => false);
+      // The gateway answers even when the AI service is down, and says so in `details`.
+      const reachable = await fetch('/api/ai/slm/status').then(
+        async (r) => r.ok && !(await r.json()).details,
+        () => false
+      );
       if (stopped) return;
       setAiOffline(!reachable);
       if (reachable) {
@@ -572,7 +582,7 @@ export default function App() {
     setShowProjectsModal(false);
   }
 
-  const handleOpenImageFiles = (files: FileList) => {
+  const handleOpenImageFiles = (files: FileList | File[]) => {
     setImportError(null);
     Array.from(files).forEach((file) => {
       if (/\.(lumina|json)$/i.test(file.name)) {
@@ -964,6 +974,34 @@ export default function App() {
 
   const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId);
 
+  const openSample = async (file: string) => {
+    try {
+      const res = await fetch(`/samples/${file}`);
+      if (!res.ok) throw new Error();
+      handleOpenImageFiles([new File([await res.blob()], file, { type: 'image/jpeg' })]);
+    } catch {
+      setImportError('Could not open the sample photo.');
+    }
+  };
+
+  // In the simple view the whole photo stays visible as the screen or chat changes size.
+  const fitKey = activeDoc && !proMode ? `${activeDoc.id}:${activeDoc.width}x${activeDoc.height}` : '';
+  useEffect(() => {
+    const el = document.querySelector<HTMLElement>('[data-testid="canvas-viewport"]');
+    if (!fitKey || !el) return;
+    const observer = new ResizeObserver(() => {
+      setTabs((tabs) =>
+        tabs.map((t) =>
+          t.id === activeTabId && el.clientWidth && el.clientHeight
+            ? { ...t, ...fitToScreenViewport(t.width, t.height, el.clientWidth, el.clientHeight) }
+            : t
+        )
+      );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fitKey, activeTabId]);
+
   const showEditArea = (op: AiEditOperation) => {
     if (!activeDoc || op.maskData.length !== activeDoc.width * activeDoc.height) return;
     const selection = combineSelections(null, op.maskData, activeDoc.width, activeDoc.height, 'replace');
@@ -1016,6 +1054,7 @@ export default function App() {
             type="button"
             disabled={!activeDoc}
             aria-pressed={comparing}
+            title="Hold to see the original"
             onPointerDown={() => setComparing(true)}
             onPointerUp={() => setComparing(false)}
             onPointerLeave={() => setComparing(false)}
@@ -1023,10 +1062,10 @@ export default function App() {
             onKeyUp={() => setComparing(false)}
             onContextMenu={(e) => e.preventDefault()}
           >
-            Hold to compare
+            Compare
           </button>
           <button type="button" disabled={!activeDoc} onClick={() => setShowExport(true)}>Export</button>
-          <button type="button" onClick={() => setProMode(true)}>Pro tools</button>
+          <button type="button" onClick={() => setProMode(true)}>Pro</button>
         </header>
       )}
       {proMode && <TopBar
@@ -1337,6 +1376,15 @@ export default function App() {
             <button type="button" className="primary" onClick={() => fileInputRef.current?.click()}>
               Open a photo
             </button>
+            <p>Or try a sample:</p>
+            <div className="welcome-samples">
+              {SAMPLES.map(({ file, label }) => (
+                <button key={file} type="button" onClick={() => void openSample(file)}>
+                  <img src={`/samples/${file}`} alt="" />
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
