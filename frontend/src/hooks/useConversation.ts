@@ -47,10 +47,13 @@ export function useConversation(options: Options) {
   const [stage, setStage] = useState<string | null>(null);
   const [pending, setPending] = useState<{ docId: string; action: PendingAction } | null>(null);
   const [lastOpId, setLastOpId] = useState<string | undefined>(undefined);
+  // The waiting edit whose GPU question is on screen.
+  const [asked, setAsked] = useState<PendingAction | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const messages = (doc && threads[doc.id]) || [];
   const pendingAction = pending && doc && pending.docId === doc.id ? pending.action : null;
+  const askingGpu = pendingAction !== null && asked === pendingAction;
 
   const say = useCallback((docId: string, message: Omit<ChatMessage, 'id'>) => {
     setThreads((all) => ({ ...all, [docId]: [...(all[docId] ?? []).slice(-40), { ...message, id: newId() }] }));
@@ -193,28 +196,45 @@ export function useConversation(options: Options) {
     [doc, run, say]
   );
 
-  const confirm = useCallback(() => {
-    if (!doc || !pendingAction) return;
-    const generating = pendingAction.type === 'generate';
-    if (remoteGpu && sessionStorage.getItem(GPU_CONSENT_KEY) !== 'yes') {
-      // A removal can be done here, so "no" is remembered; new content asks again.
-      if (generating || sessionStorage.getItem(GPU_CONSENT_KEY) === null) {
-        const agreed = window.confirm(
-          'Send the part of the photo being edited to the GPU service you configured (for example Kaggle or Colab)?' +
-            (generating ? '' : ' If you cancel, the removal runs on this computer.')
-        );
-        sessionStorage.setItem(GPU_CONSENT_KEY, agreed ? 'yes' : 'no');
-        if (!agreed && generating) {
-          // Say so: a browser can also cancel the question without showing it.
-          say(doc.id, { from: 'lumina', text: 'Nothing was sent. Creating new content needs your OK to use the GPU service. Press Confirm to be asked again.' });
-          return;
-        }
-      }
-    }
+  const perform = useCallback(() => {
+    if (!pendingAction) return;
     const action = pendingAction;
     setPending(null);
     void run(action.command, (context) => confirmPending(action, context));
-  }, [doc, pendingAction, remoteGpu, run, say]);
+  }, [pendingAction, run]);
+
+  // Asked in the chat, not with a browser pop-up, which some browsers cancel unseen.
+  const confirm = useCallback(() => {
+    if (!doc || !pendingAction) return;
+    const generating = pendingAction.type === 'generate';
+    const answer = sessionStorage.getItem(GPU_CONSENT_KEY);
+    // A removal can be done here, so "no" is remembered; new content asks again.
+    if (remoteGpu && answer !== 'yes' && (generating || answer === null)) {
+      setAsked(pendingAction);
+      say(doc.id, {
+        from: 'lumina',
+        text:
+          'Send the part of the photo being edited to the GPU service you configured (for example Kaggle or Colab)?' +
+          (generating ? '' : ' If not, the removal runs on this computer.'),
+      });
+      return;
+    }
+    perform();
+  }, [doc, pendingAction, remoteGpu, perform, say]);
+
+  const answerGpu = useCallback(
+    (agreed: boolean) => {
+      if (!doc || !pendingAction) return;
+      sessionStorage.setItem(GPU_CONSENT_KEY, agreed ? 'yes' : 'no');
+      setAsked(null);
+      if (!agreed && pendingAction.type === 'generate') {
+        say(doc.id, { from: 'lumina', text: 'Nothing was sent. Creating new content needs the GPU service.' });
+        return;
+      }
+      perform();
+    },
+    [doc, pendingAction, perform, say]
+  );
 
   const cancelPending = useCallback(() => {
     if (!doc) return;
@@ -280,6 +300,8 @@ export function useConversation(options: Options) {
     submit,
     choose,
     confirm,
+    askingGpu,
+    answerGpu,
     cancelPending,
     cancel,
     undoEdit,
