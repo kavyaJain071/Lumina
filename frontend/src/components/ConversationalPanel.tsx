@@ -57,6 +57,10 @@ interface ConversationalPanelProps {
   onUpdateOpIntensity: (opId: string, scale: number) => void;
   onUpdateOpParam?: (opId: string, paramKey: string, value: number, subId?: string) => void;
   onLoadMaskFromOp: (opId: string, subId?: string) => void;
+  maskRefinement: { opId: string; subLabel?: string; canApply: boolean } | null;
+  onMorphRefinement: (delta: number) => void;
+  onCancelRefinement: () => void;
+  onApplyRefinement: () => void;
   onDeleteOperation: (opId: string) => void;
   onToggleBeforeAfter: () => void;
 }
@@ -109,6 +113,10 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
   onUpdateOpIntensity,
   onUpdateOpParam,
   onLoadMaskFromOp,
+  maskRefinement,
+  onMorphRefinement,
+  onCancelRefinement,
+  onApplyRefinement,
   onDeleteOperation,
   onToggleBeforeAfter,
 }) => {
@@ -270,7 +278,7 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
   };
 
   return (
-    <div style={{ padding: 10, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div className="lumina-conversational" style={{ padding: 10, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
       {/* Command Input Card */}
       <div style={cardStyle}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
@@ -590,7 +598,7 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
             <span style={{ fontWeight: 700, fontSize: 11, color: '#e4e4e7' }}>
               {op.operationName}
             </span>
-            <div style={{ display: 'flex', gap: 4 }}>
+            <div className="lumina-edit-card-actions" style={{ display: 'flex', gap: 4 }}>
               <button
                 style={iconBtn}
                 onClick={() => onToggleOperation(op.id)}
@@ -674,6 +682,21 @@ export const ConversationalPanel: React.FC<ConversationalPanelProps> = ({
               <button style={{ ...miniBtn, width: '100%' }} onClick={() => onLoadMaskFromOp(op.id)}>
                 Load / Refine Region Mask
               </button>
+              {maskRefinement?.opId === op.id && (
+                <div aria-label="Relight mask refinement" role="group" className="lumina-relight-refinement">
+                  {maskRefinement.subLabel && <span>{maskRefinement.subLabel}</span>}
+                  <div>
+                    <button type="button" style={miniBtn} onClick={() => onMorphRefinement(2)}>Grow +2</button>
+                    <button type="button" style={miniBtn} onClick={() => onMorphRefinement(-2)}>Shrink -2</button>
+                  </div>
+                  <div>
+                    <button type="button" style={miniBtn} onClick={onCancelRefinement}>Cancel</button>
+                    <button type="button" style={miniBtn} onClick={onApplyRefinement} disabled={!maskRefinement.canApply}>
+                      Update Relight Mask
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

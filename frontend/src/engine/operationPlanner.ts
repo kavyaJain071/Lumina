@@ -12,6 +12,27 @@ import {
   RegionSpec,
 } from './types';
 
+export function replaceRelightMask(
+  operation: AiEditOperation,
+  subId: string | undefined,
+  mask: Pick<AiEditOperation, 'maskData' | 'maskPreviewUrl' | 'maskAreaPercent' | 'segmentationMethod'>
+): AiEditOperation {
+  const metadata = operation.conversational;
+  if (operation.kind !== 'relight' || !metadata) return operation;
+  const subOperations = metadata.subOperations;
+  if (!subOperations?.length) return subId ? operation : { ...operation, ...mask };
+  const index = subId ? subOperations.findIndex((sub) => sub.id === subId) : 0;
+  if (index < 0) return operation;
+  return {
+    ...operation,
+    ...(index === 0 ? mask : {}),
+    conversational: {
+      ...metadata,
+      subOperations: subOperations.map((sub, i) => i === index ? { ...sub, ...mask } : sub),
+    },
+  };
+}
+
 export interface PlannedOperationItem {
   operationType: string;
   label: string;
