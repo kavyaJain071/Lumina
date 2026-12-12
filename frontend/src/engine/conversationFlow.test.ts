@@ -1,0 +1,199 @@
+/** The path a person actually uses: a typed request through to the edit it produces. */
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConversationContext, removalDilation, runCommand, Turn } from './conversation';
+import { LocatedInstance, pickInstances } from './locate';
+import * as locate from './locate';
+import { DEFAULT_ADJUSTMENTS, DocumentTab, Layer } from './types';
+
+const SIZE = 40;
+
+function fakeCanvas(): HTMLCanvasElement {
+  const ctx = {
+    drawImage: () => undefined,
+    putImageData: () => undefined,
+    createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+    getImageData: (_x: number, _y: number, w: number, h: number) => ({
+      data: new Uint8ClampedArray(w * h * 4).fill(128),
+      width: w,
+      height: h,
+    }),
+  };
+  return {
+    width: SIZE,
+    height: SIZE,
+    getContext: () => ctx,
+    toDataURL: () => 'data:image/png;base64,AAAA',
+  } as unknown as HTMLCanvasElement;
+}
+
+/** A found object covering columns `from` to `to` in the top half of the photo. */
+function found(from: number, to: number): LocatedInstance {
+  const mask = new Uint8Array(SIZE * SIZE);
+  for (let y = 0; y < SIZE / 2; y++) mask.fill(255, y * SIZE + from, y * SIZE + to);
+  return {
+    label: 'thing',
+    confidence: 0.9,
+    box: { x: from / SIZE, y: 0, width: (to - from) / SIZE, height: 0.5 },
+    areaPercent: ((to - from) / SIZE) * 50,
+    mask,
+  };
+}
+
+let photos = 0;
+function context(overrides: Partial<ConversationContext> = {}): ConversationContext {
+  const canvas = fakeCanvas();
+  const layer: Layer = {
+    // A new id per test keeps cached detections from leaking between tests.
+    id: `layer-${++photos}`,
+    name: 'Photo',
+    type: 'raster',
+    visible: true,
+    locked: false,
+    opacity: 100,
+    fill: 100,
+    blendMode: 'normal',
+    x: 0,
+    y: 0,
+    width: SIZE,
+    height: SIZE,
+    canvas,
+    adjustments: { ...DEFAULT_ADJUSTMENTS },
+    parentId: null,
+  };
+  const doc: DocumentTab = {
+    id: `doc-${photos}`,
+    name: 'photo.jpg',
+    width: SIZE,
+    height: SIZE,
+    layers: [layer],
+    activeLayerId: layer.id,
+    selection: null,
+    history: [],
+    historyIndex: -1,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    showGrid: false,
+    showRulers: false,
+    snapToGrid: false,
+    beforeAfter: false,
+    beforeAfterSplit: 50,
+    dirty: false,
+  };
+  return { doc, layer, visualContext: null, useLanguageModel: false, inpaintMode: 'balanced', ...overrides };
+}
+
+function objects(byQuery: Record<string, LocatedInstance[]>) {
+  return vi.spyOn(locate, 'locateObjects').mockImplementation(async (_canvas, query) => ({
+    instances: byQuery[query] ?? [],
+    modelUsed: 'test-detector',
+    device: 'cpu',
+  }));
+}
+
+function edit(turn: Turn) {
+  if (turn.kind !== 'edit') throw new Error(`expected an edit, got ${turn.kind}: ${JSON.stringify(turn)}`);
+  return turn;
+}
+
+const columnsUsed = (mask: Uint8Array) =>
+  [...new Set([...mask.keys()].filter((i) => mask[i] > 127).map((i) => i % SIZE))];
+
+beforeAll(() => {
+  vi.stubGlobal('document', { createElement: () => fakeCanvas() });
+});
+beforeEach(() => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      throw new Error('no network in tests');
+    })
+  );
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('typed requests', () => {
+  it('edits only the left half of the sky, measured across the sky itself', async () => {
+    objects({ sky: [found(10, 30)] });
+    const turn = edit(await runCommand('brighten only the left half of the sky', context()));
+    const mask = turn.ops[0].maskData;
+    const columns = columnsUsed(mask);
+    expect(Math.min(...columns)).toBe(10);
+    // Half of the sky ends near column 20, not at the middle of nowhere or past the sky.
+    expect(Math.max(...columns)).toBeLessThan(25);
+    expect(mask[SIZE * (SIZE - 1) + 12]).toBe(0);
+    expect(turn.ops[0].conversational?.isPreview).toBe(false);
+    expect(turn.text).toContain('brighter');
+  });
+
+  it('asks which person when two are equally likely, then changes nothing until told', async () => {
+    objects({ person: [found(2, 12), found(26, 36)] });
+    const turn = await runCommand('brighten the person', context());
+    // "Person" alone means everyone found; a single named thing asks.
+    objects({ lamp: [found(2, 12), found(26, 36)] });
+    const asked = await runCommand('brighten the lamp', context());
+    expect(turn.kind === 'edit' || turn.kind === 'choose').toBe(true);
+    expect(asked.kind).toBe('choose');
+    if (asked.kind === 'choose') expect(asked.choices.map((c) => c.label)).toEqual(['Left one', 'Right one']);
+  });
+
+  it('picks the person on the right without slicing anyone', async () => {
+    objects({ person: [found(2, 12), found(18, 30)] });
+    const turn = edit(await runCommand('brighten the person on the right', context()));
+    const columns = columnsUsed(turn.ops[0].maskData);
+    expect([Math.min(...columns), Math.max(...columns)]).toEqual([18, 29]);
+  });
+
+  it('asks before removing, and highlights what was found', async () => {
+    objects({ lamp: [found(4, 8)] });
+    const turn = await runCommand('remove the lamp', context());
+    expect(turn.kind).toBe('confirm');
+    if (turn.kind === 'confirm') expect(columnsUsed(turn.pending.selectionMask)).toEqual([4, 5, 6, 7]);
+  });
+
+  it('changes nothing when the thing is not in the photo', async () => {
+    objects({});
+    const turn = await runCommand('remove the giraffe', context());
+    expect(turn.kind).toBe('message');
+    expect(turn.kind === 'message' && turn.text).toContain('giraffe');
+  });
+
+  it('brightens the middle of a photo instead of moving a layer', async () => {
+    const turn = edit(await runCommand('brighten the center', context()));
+    expect(turn.baseDoc).toBeUndefined();
+    expect(turn.ops[0].conversational?.regionSpec?.type).toBe('spatial');
+  });
+
+  it('says which part of a request it did not understand', async () => {
+    const turn = edit(await runCommand('brighten the photo and flibber the wobble', context()));
+    expect(turn.notes.join(' ')).toContain('flibber');
+  });
+
+  it('leaves pixels outside the region out of the mask entirely', async () => {
+    objects({ lamp: [found(4, 8)] });
+    const turn = edit(await runCommand('make the lamp warmer', context()));
+    const outside = [...turn.ops[0].maskData.keys()].filter((i) => i % SIZE >= 8 || i % SIZE < 4);
+    expect(outside.every((i) => turn.ops[0].maskData[i] === 0)).toBe(true);
+  });
+
+  it('asks before creating new content', async () => {
+    objects({ sky: [found(0, 40)] });
+    const turn = await runCommand('replace the sky with a sunset', context());
+    expect(turn.kind).toBe('confirm');
+    if (turn.kind === 'confirm') expect(turn.pending.type).toBe('generate');
+  });
+});
+
+describe('choosing among matches', () => {
+  it('takes the much larger one without asking', () => {
+    const picked = pickInstances([found(0, 20), found(30, 33)], { query: 'car' });
+    expect(picked).toHaveLength(1);
+    expect(picked[0].box.x).toBe(0);
+  });
+
+  it('grows the removal mask with the size of the object, within limits', () => {
+    expect(removalDilation(100)).toBe(4);
+    expect(removalDilation(90_000)).toBe(12);
+    expect(removalDilation(9_000_000)).toBe(30);
+  });
+});

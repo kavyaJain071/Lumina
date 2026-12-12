@@ -1,6 +1,14 @@
-import { formatRegionLabel } from './intentParser';
+import { CONVERSATIONAL_PRESETS, formatRegionLabel } from './intentParser';
+import { isPluralName } from './objectWords';
 import { ConversationalOperationPlan, PlannedOperationItem } from './operationPlanner';
-import { BasicAdjustments, RegionSpec, SemanticTarget, SpatialTarget } from './types';
+import {
+  AiEditOperation,
+  BasicAdjustments,
+  LightDirection,
+  RegionSpec,
+  SemanticTarget,
+  SpatialTarget,
+} from './types';
 
 export interface SlmStatus {
   enabled: boolean;
@@ -84,10 +92,18 @@ const SPATIAL_TARGETS: readonly string[] = [
   'left_third', 'center_third', 'right_third', 'top_third', 'middle_third', 'bottom_third',
 ] satisfies SpatialTarget[];
 
-function mapStringToRegion(regionStr: string, excludeStr?: string | null, spatialStr?: string | null): RegionSpec {
+function mapStringToRegion(
+  regionStr: string,
+  excludeStr?: string | null,
+  spatialStr?: string | null,
+  targetStr?: string | null
+): RegionSpec {
   const r = regionStr.toLowerCase();
+  const named = targetStr?.toLowerCase().trim();
   let base: RegionSpec;
-  if (r === 'current_selection') {
+  if (named) {
+    base = { type: 'object', query: named, ...(isPluralName(named.split(' ').pop()!) && { plural: true }) };
+  } else if (r === 'current_selection') {
     base = { type: 'global', target: 'current_selection' };
   } else if (['sky', 'subject', 'background', 'person', 'face', 'foreground'].includes(r)) {
     base = { type: 'semantic', target: r as SemanticTarget };
@@ -118,6 +134,93 @@ function mapStringToRegion(regionStr: string, excludeStr?: string | null, spatia
   return base;
 }
 
+const ADJUSTMENT_KEYS: (keyof BasicAdjustments)[] = [
+  'exposure', 'brightness', 'contrast', 'highlights', 'shadows',
+  'temperature', 'tint', 'saturation', 'vibrance',
+];
+const EFFECT_KEYS = ['blur', 'sharpen', 'vignette', 'rain'] as const;
+const LIGHT_DIRECTIONS: readonly string[] = [
+  'top_left', 'top', 'top_right', 'left', 'right', 'bottom_left', 'bottom', 'bottom_right',
+] satisfies LightDirection[];
+
+interface ModelOperation {
+  operationType?: string;
+  region?: string;
+  target?: string | null;
+  spatial?: string | null;
+  exclude?: string | null;
+  parameters?: Record<string, unknown>;
+  prompt?: string | null;
+  preset?: string | null;
+  lightDirection?: string | null;
+  label?: string;
+}
+
+function toPlannedOperation(op: ModelOperation): PlannedOperationItem | null {
+  const type = String(op.operationType || 'adjust');
+  const region = mapStringToRegion(op.region || 'entire_image', op.exclude, op.spatial, op.target);
+  const regionLabel = formatRegionLabel(region);
+  const base = { operationType: type, region, regionLabel, parameters: {} as Partial<BasicAdjustments> };
+
+  if (type === 'remove') {
+    if (region.type === 'global') return null;
+    return { ...base, operationType: 'smart_remove', label: `Remove ${regionLabel}`, isRemoval: true };
+  }
+  if (type === 'replace' || type === 'add' || type === 'restyle') {
+    const prompt = op.prompt?.trim();
+    if (!prompt || (type === 'replace' && region.type === 'global')) return null;
+    const where: RegionSpec =
+      type === 'add'
+        ? { type: 'global', target: 'current_selection' }
+        : type === 'restyle'
+          ? { type: 'global', target: 'entire_image' }
+          : region;
+    const label = type === 'add' ? `Add ${prompt}` : type === 'replace' ? `Replace ${regionLabel}` : 'Restyle Entire Image';
+    return {
+      ...base,
+      operationType: 'generate',
+      region: where,
+      regionLabel: formatRegionLabel(where),
+      label,
+      generative: { kind: type, prompt },
+    };
+  }
+
+  const preset = op.preset ? CONVERSATIONAL_PRESETS[op.preset] : undefined;
+  if (preset) {
+    return {
+      ...base,
+      operationType: `preset:${preset.label}`,
+      label: `Apply ${preset.label} to ${regionLabel}`,
+      parameters: { ...preset.adjustments },
+      lighting: preset.lighting ? { ...preset.lighting } : undefined,
+      effects: preset.effects ? { ...preset.effects } : undefined,
+      presetName: preset.label,
+    };
+  }
+
+  const raw = op.parameters ?? {};
+  for (const key of ADJUSTMENT_KEYS) {
+    const value = raw[key];
+    if (typeof value === 'number' && Math.abs(value) > 1e-6) base.parameters[key] = value;
+  }
+  const effects = Object.fromEntries(
+    EFFECT_KEYS.filter((key) => typeof raw[key] === 'number' && raw[key] !== 0).map((key) => [key, raw[key] as number])
+  );
+  const direction = op.lightDirection && LIGHT_DIRECTIONS.includes(op.lightDirection) ? op.lightDirection : null;
+  const lighting = direction
+    ? { direction: direction as LightDirection, intensity: 0.35, softness: 0.8, warmth: 20, falloff: 1 }
+    : undefined;
+  const hasEffects = Object.keys(effects).length > 0;
+  if (Object.keys(base.parameters).length === 0 && !hasEffects && !lighting) return null;
+  return {
+    ...base,
+    label: String(op.label || `${type} on ${regionLabel}`),
+    effects: hasEffects ? effects : undefined,
+    lighting,
+  };
+}
+
 /**
  * Attempts structured intent parsing via the backend SLM endpoint.
  * Returns null if SLM is disabled, unavailable, timed out, or fails validation,
@@ -126,73 +229,27 @@ function mapStringToRegion(regionStr: string, excludeStr?: string | null, spatia
 export async function tryParseWithSlm(
   command: string,
   signal?: AbortSignal,
-  visualContext?: unknown
+  visualContext?: unknown,
+  previousEdits: AiEditOperation[] = []
 ): Promise<{ plan: ConversationalOperationPlan; modelId: string } | null> {
   try {
+    const history = previousEdits.slice(-3).map((edit) => ({
+      command: edit.conversational?.rawCommand ?? edit.prompt ?? '',
+      result: edit.conversational?.interpretedSummary ?? edit.operationName,
+    }));
     const res = await fetch('/api/ai/parse-intent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({ command, visualContext: visualContext ?? undefined }),
+      body: JSON.stringify({ command, visualContext: visualContext ?? undefined, history }),
     });
     if (!res.ok) return null;
     const data = await res.json();
-    if (!data.usedSlm || !data.plan?.operations?.length) {
-      return null;
-    }
+    if (!data.usedSlm || !data.plan?.operations?.length) return null;
 
-    const operations: PlannedOperationItem[] = [];
-    for (const op of data.plan.operations) {
-      const region = mapStringToRegion(op.region || 'entire_image', op.exclude, op.spatial);
-      const params: Partial<BasicAdjustments> = {};
-      const rawParams = op.parameters || {};
-      const allowedAdjKeys: (keyof BasicAdjustments)[] = [
-        'exposure',
-        'brightness',
-        'contrast',
-        'highlights',
-        'shadows',
-        'temperature',
-        'tint',
-        'saturation',
-        'vibrance',
-      ];
-      for (const k of allowedAdjKeys) {
-        if (typeof rawParams[k] === 'number') {
-          params[k] = rawParams[k];
-        }
-      }
-      const effects =
-        typeof rawParams.blur === 'number' ||
-        typeof rawParams.sharpen === 'number' ||
-        typeof rawParams.vignette === 'number' ||
-        typeof rawParams.rain === 'number'
-          ? {
-              blur: typeof rawParams.blur === 'number' ? rawParams.blur : undefined,
-              sharpen: typeof rawParams.sharpen === 'number' ? rawParams.sharpen : undefined,
-              vignette: typeof rawParams.vignette === 'number' ? rawParams.vignette : undefined,
-              rain: typeof rawParams.rain === 'number' ? rawParams.rain : undefined,
-            }
-          : undefined;
-
-      const hasAdj = Object.values(params).some((v) => typeof v === 'number' && Math.abs(v) > 1e-6);
-      const hasEffect =
-        effects &&
-        Object.values(effects).some((v) => typeof v === 'number' && Math.abs(v) > 1e-6);
-      if (!hasAdj && !hasEffect) {
-        continue;
-      }
-
-      operations.push({
-        operationType: String(op.operationType || 'adjust'),
-        label: String(op.label || `${op.operationType} on ${formatRegionLabel(region)}`),
-        region,
-        regionLabel: formatRegionLabel(region),
-        parameters: params,
-        effects,
-      });
-    }
-
+    const operations = (data.plan.operations as ModelOperation[])
+      .map(toPlannedOperation)
+      .filter((op): op is PlannedOperationItem => op !== null);
     if (operations.length === 0) return null;
     return {
       modelId: String(data.modelId || 'SLM'),
@@ -203,7 +260,8 @@ export async function tryParseWithSlm(
         operations,
       },
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
     return null;
   }
 }

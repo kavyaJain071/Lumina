@@ -4,6 +4,7 @@ import { AiEditOperation, DEFAULT_ADJUSTMENTS, DocumentTab, Layer } from './type
 export interface SerializedAiOperation {
   id: string;
   kind: AiEditOperation['kind'];
+  opacity?: number;
   operationName: string;
   prompt?: string;
   enabled: boolean;
@@ -87,6 +88,7 @@ export function serializeDocument(doc: DocumentTab): SerializedDocument {
     aiOperations: committedOps.map((op) => ({
       id: op.id,
       kind: op.kind,
+      opacity: op.opacity,
       operationName: op.operationName,
       prompt: op.prompt,
       enabled: op.enabled,
@@ -290,6 +292,7 @@ export async function deserializeDocument(
     aiOperations.push({
       id: sop.id,
       kind: sop.kind,
+      opacity: sop.opacity,
       operationName: sop.operationName,
       prompt: sop.prompt,
       enabled: sop.enabled,
@@ -348,7 +351,7 @@ export async function deserializeDocument(
 export function exportDocumentAsImage(
   doc: DocumentTab,
   format: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png',
-  quality = 0.92
+  { quality = 0.92, scale = 1 }: { quality?: number; scale?: number } = {}
 ): void {
   const cleanDoc: DocumentTab = {
     ...doc,
@@ -365,10 +368,18 @@ export function exportDocumentAsImage(
     ctx.fillRect(0, 0, out.width, out.height);
   }
 
+  let result = out;
+  if (scale !== 1) {
+    result = document.createElement('canvas');
+    result.width = Math.max(1, Math.round(out.width * scale));
+    result.height = Math.max(1, Math.round(out.height * scale));
+    result.getContext('2d')!.drawImage(out, 0, 0, result.width, result.height);
+  }
+
   const ext = format === 'image/png' ? 'png' : format === 'image/jpeg' ? 'jpg' : 'webp';
   const link = document.createElement('a');
   link.download = `${cleanDoc.name.replace(/\.[^.]+$/, '')}.${ext}`;
-  link.href = out.toDataURL(format, quality);
+  link.href = result.toDataURL(format, quality);
   link.click();
 }
 

@@ -3,7 +3,10 @@ import { X } from 'lucide-react';
 import { AdjustmentsPanel } from './components/AdjustmentsPanel';
 import { CanvasViewport, CropRect } from './components/CanvasViewport';
 import { ColorPanel } from './components/ColorPanel';
-import { ConversationalPanel, ConversationalStage } from './components/ConversationalPanel';
+import { ChatThread } from './components/chat/ChatThread';
+import { CommandBar } from './components/chat/CommandBar';
+import { ExportSheet } from './components/chat/ExportSheet';
+import { ConversationalPanel } from './components/ConversationalPanel';
 import { HistoryPanel } from './components/HistoryPanel';
 import { LayersPanel } from './components/LayersPanel';
 import { LeftToolbar } from './components/LeftToolbar';
@@ -33,7 +36,6 @@ import {
   runSmartRemovePipeline,
   validateMaskForInpaint,
 } from './engine/smartRemove';
-import { executeAiEditorCommands, planAiEditorActions } from './engine/aiActionPlanner';
 import {
   alignLayerInDoc,
   createTextLayerInDoc,
@@ -44,22 +46,17 @@ import {
   transformLayerInDoc,
   updateTextLayerInDoc,
 } from './engine/editorActions';
-import { planConversationalOperations, replaceRelightMask } from './engine/operationPlanner';
-import { combineRegionMasks, resolveRegionToMask } from './engine/regionResolver';
+import { replaceRelightMask } from './engine/operationPlanner';
+import { suggestEdits } from './engine/suggestions';
+import { useConversation } from './hooks/useConversation';
 import {
   fetchProvidersStatus,
   fetchSlmStatus,
   ProviderStatusResponse,
   setAiProviderMode,
   SlmStatus,
-  tryParseWithSlm,
 } from './engine/slmClient';
-import {
-  answerVisualQuestion,
-  getOrAnalyzeVisualContext,
-  isVisualQuestion,
-  VisualContext,
-} from './engine/visualContext';
+import { getOrAnalyzeVisualContext, VisualContext } from './engine/visualContext';
 import {
   actualSizeViewport,
   fitToScreenViewport,
@@ -71,7 +68,6 @@ import {
   BasicAdjustments,
   BlendMode,
   BrushSettings,
-  ConversationalSubOperation,
   DEFAULT_ADJUSTMENTS,
   DocumentTab,
   InpaintMode,
@@ -81,115 +77,14 @@ import {
   ToolId,
 } from './engine/types';
 
-function createStarterDocument(): DocumentTab {
-  const width = 1000;
-  const height = 660;
-
-  const bgCanvas = document.createElement('canvas');
-  bgCanvas.width = width;
-  bgCanvas.height = height;
-  const ctx = bgCanvas.getContext('2d')!;
-
-  // Rich procedural sunset landscape so adjustments, selections & masks are immediately demonstrable
-  const sky = ctx.createLinearGradient(0, 0, 0, height * 0.65);
-  sky.addColorStop(0, '#0f172a');
-  sky.addColorStop(0.45, '#3b2d66');
-  sky.addColorStop(0.8, '#c2593f');
-  sky.addColorStop(1, '#f59e0b');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, width, height);
-
-  // Sun glow
-  const sun = ctx.createRadialGradient(width * 0.62, height * 0.44, 10, width * 0.62, height * 0.44, 180);
-  sun.addColorStop(0, 'rgba(254,243,199,0.95)');
-  sun.addColorStop(0.3, 'rgba(251,191,36,0.5)');
-  sun.addColorStop(1, 'rgba(251,191,36,0)');
-  ctx.fillStyle = sun;
-  ctx.fillRect(0, 0, width, height);
-
-  // Distant mountain ridge
-  ctx.fillStyle = '#1e1b4b';
-  ctx.beginPath();
-  ctx.moveTo(0, height * 0.65);
-  ctx.lineTo(180, height * 0.46);
-  ctx.lineTo(360, height * 0.58);
-  ctx.lineTo(560, height * 0.42);
-  ctx.lineTo(790, height * 0.56);
-  ctx.lineTo(width, height * 0.48);
-  ctx.lineTo(width, height);
-  ctx.lineTo(0, height);
-  ctx.closePath();
-  ctx.fill();
-
-  // Foreground ridge
-  ctx.fillStyle = '#090d16';
-  ctx.beginPath();
-  ctx.moveTo(0, height * 0.76);
-  ctx.lineTo(260, height * 0.62);
-  ctx.lineTo(520, height * 0.74);
-  ctx.lineTo(820, height * 0.6);
-  ctx.lineTo(width, height * 0.72);
-  ctx.lineTo(width, height);
-  ctx.lineTo(0, height);
-  ctx.closePath();
-  ctx.fill();
-
-  const bgLayer: Layer = {
-    id: crypto.randomUUID(),
-    name: 'Background Landscape',
-    type: 'raster',
-    visible: true,
-    locked: false,
-    opacity: 100,
-    fill: 100,
-    blendMode: 'normal',
-    x: 0,
-    y: 0,
-    width,
-    height,
-    canvas: bgCanvas,
-    adjustments: { ...DEFAULT_ADJUSTMENTS },
-    parentId: null,
-  };
-  bgLayer.thumbnailUrl = generateLayerThumbnail(bgLayer);
-
-  const doc: DocumentTab = {
-    id: crypto.randomUUID(),
-    name: 'Sample Landscape.lumina',
-    width,
-    height,
-    layers: [bgLayer],
-    activeLayerId: bgLayer.id,
-    selection: null,
-    history: [],
-    historyIndex: -1,
-    zoom: 0.75,
-    panX: 0,
-    panY: 0,
-    showGrid: false,
-    showRulers: true,
-    snapToGrid: false,
-    beforeAfter: false,
-    beforeAfterSplit: 50,
-    dirty: false,
-  };
-
-  const initialSnap = createSnapshot(doc);
-  doc.history = [
-    {
-      id: crypto.randomUUID(),
-      label: 'Open Document',
-      timestamp: Date.now(),
-      snapshot: initialSnap,
-    },
-  ];
-  doc.historyIndex = 0;
-  return doc;
-}
-
 export default function App() {
-  const [tabs, setTabs] = useState<DocumentTab[]>(() => [createStarterDocument()]);
-  const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id);
+  const [tabs, setTabs] = useState<DocumentTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>('');
+  const [proMode, setProMode] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const [areaTool, setAreaTool] = useState<ToolId>('smart-remove');
+  const [aiOffline, setAiOffline] = useState(false);
   const [activeTool, setActiveTool] = useState<ToolId>('move');
   const [editingMask, setEditingMask] = useState(false);
 
@@ -243,7 +138,6 @@ export default function App() {
   const [srProcessing, setSrProcessing] = useState(false);
   const [srSegmenting, setSrSegmenting] = useState(false);
   const [srStage, setSrStage] = useState<SmartRemoveStage>('idle');
-  const [guided, setGuided] = useState<{ names: string[]; first: DocumentTab['selection'] } | null>(null);
   const [srShowMaskOverlay, setSrShowMaskOverlay] = useState(false);
   const [srOriginalAiMask, setSrOriginalAiMask] = useState<Uint8Array | null>(null);
   const [srProgressPct, setSrProgressPct] = useState(0);
@@ -256,11 +150,6 @@ export default function App() {
   const [slmStatus, setSlmStatus] = useState<SlmStatus | null>(null);
   const [providerStatus, setProviderStatus] = useState<ProviderStatusResponse | null>(null);
   const [visualContext, setVisualContext] = useState<VisualContext | null>(null);
-  const [convStage, setConvStage] = useState<ConversationalStage>('idle');
-  const [convClarification, setConvClarification] = useState<string | null>(null);
-  const [convAnswer, setConvAnswer] = useState<string | null>(null);
-  const [convError, setConvError] = useState<string | null>(null);
-  const [convPendingOpId, setConvPendingOpId] = useState<string | null>(null);
   const [benchmarkEnabled, setBenchmarkEnabled] = useState(false);
   const relightMeasurementRef = useRef<{ op: AiEditOperation; processingTimeMs: number } | null>(null);
   const onRelightMeasured = useCallback((op: AiEditOperation, processingTimeMs: number) => {
@@ -273,11 +162,30 @@ export default function App() {
     original: Uint8Array;
     mask: Uint8Array;
   } | null>(null);
-  const convAbortRef = useRef<AbortController | null>(null);
+
+  // Keep checking while the AI service is starting or unreachable.
+  useEffect(() => {
+    let timer: number | undefined;
+    let stopped = false;
+    const check = async () => {
+      const reachable = await fetch('/api/ai/slm/status').then((r) => r.ok, () => false);
+      if (stopped) return;
+      setAiOffline(!reachable);
+      if (reachable) {
+        fetchSlmStatus().then(setSlmStatus);
+        fetchProvidersStatus().then(setProviderStatus);
+      } else {
+        timer = window.setTimeout(check, 5000);
+      }
+    };
+    void check();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   useEffect(() => {
-    fetchSlmStatus().then(setSlmStatus);
-    fetchProvidersStatus().then(setProviderStatus);
     fetch('/api/benchmarks/status')
       .then(async (response) => {
         if (response.ok) setBenchmarkEnabled((await response.json()).enabled === true);
@@ -311,7 +219,7 @@ export default function App() {
   }, [activeDoc?.id, activeDoc?.width, activeDoc?.height]);
 
   const relightPreview = useMemo(() => {
-    if (!activeDoc || !relightDraft || relightDraft.docId !== activeDoc.id || convPendingOpId ||
+    if (!activeDoc || !relightDraft || relightDraft.docId !== activeDoc.id || !proMode ||
         rightTab !== 'ai' || aiSubTab !== 'conversational') return null;
     const op = activeDoc.aiOperations?.find((item) => item.id === relightDraft.opId);
     if (!op || !activeDoc.layers.some((layer) => layer.id === op.targetLayerId)) return null;
@@ -336,13 +244,8 @@ export default function App() {
       canApply: selection !== null && result !== op,
       doc: { ...replaceAiOperation(activeDoc, op.id, result), selection },
     };
-  }, [activeDoc, relightDraft, convPendingOpId, rightTab, aiSubTab]);
-  const measuredRelightOpId = convPendingOpId ?? (relightPreview?.canApply ? relightPreview.result.id : undefined);
+  }, [activeDoc, relightDraft, proMode, rightTab, aiSubTab]);
   useEffect(() => {
-    if (!measuredRelightOpId) relightMeasurementRef.current = null;
-  }, [measuredRelightOpId]);
-  useEffect(() => {
-    setGuided(null);
     srSegAbortRef.current?.abort();
     setSrSegmenting(false);
   }, [activeTabId, activeDoc?.activeLayerId, activeDoc?.width, activeDoc?.height]);
@@ -362,10 +265,8 @@ export default function App() {
   useEffect(() => {
     setPendingCrop(null);
     setSrError(null);
-    setConvError(null);
-    setConvClarification(null);
-    setConvAnswer(null);
     setVisualContext(null);
+    setAreaTool('smart-remove');
     setSrOriginalAiMask(null);
     setSrRefinement(null);
   }, [activeTabId]);
@@ -404,6 +305,47 @@ export default function App() {
       prev.map((t) => (t.id === activeDoc.id ? applyHistoryIndex(t, t.historyIndex + 1) : t))
     );
   }, [activeDoc]);
+
+  const conversation = useConversation({
+    doc: activeDoc,
+    setTabs,
+    inpaintMode,
+    useLanguageModel: slmStatus?.enabled ?? false,
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    onAskForArea: useCallback(() => {
+      setActiveTool('smart-remove');
+      setAreaTool('smart-remove');
+      setSrShowMaskOverlay(true);
+    }, []),
+  });
+
+  // A mask being refined is measured as its preview; otherwise the latest edit is.
+  const measuredRelightOpId = relightPreview?.canApply ? relightPreview.result.id : conversation.lastOpId;
+  const loggedOpsRef = useRef(new Set<string>());
+  useEffect(() => {
+    const measurement = relightMeasurementRef.current;
+    if (!measurement || measurement.op.id !== conversation.lastOpId) return;
+    if (loggedOpsRef.current.has(measurement.op.id)) return;
+    loggedOpsRef.current.add(measurement.op.id);
+    acceptRelightMeasurement(measurement.op, 'apply');
+  }, [activeDoc?.aiOperations, conversation.lastOpId]);
+
+  // Photo summary for suggestions and questions. In cloud modes it is only made when
+  // the person asks for something, so opening a photo never sends it anywhere.
+  const photoLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId);
+  const activeSignature = activeDoc && photoLayer?.canvas ? getLayerStateSignature(activeDoc, photoLayer.id) : '';
+  useEffect(() => {
+    if (!activeDoc || !photoLayer?.canvas || providerStatus?.mode !== 'local_only') return;
+    const controller = new AbortController();
+    getOrAnalyzeVisualContext(
+      activeDoc.id,
+      activeSignature,
+      getWorkingLayerCanvas(activeDoc, photoLayer),
+      controller.signal
+    ).then(setVisualContext, () => {});
+    return () => controller.abort();
+  }, [activeDoc?.id, activeSignature, providerStatus?.mode]);
 
   const handleSaveProject = useCallback(async () => {
     if (!activeDoc) return;
@@ -683,9 +625,12 @@ export default function App() {
           layer.thumbnailUrl = generateLayerThumbnail(layer);
 
           const viewport = document.querySelector<HTMLElement>('[data-testid="canvas-viewport"]');
-          const fitZoom = viewport?.clientWidth && viewport.clientHeight
-            ? fitToScreenViewport(img.width, img.height, viewport.clientWidth, viewport.clientHeight).zoom
-            : 1;
+          const fitZoom = fitToScreenViewport(
+            img.width,
+            img.height,
+            viewport?.clientWidth || window.innerWidth,
+            viewport?.clientHeight || window.innerHeight * 0.55
+          ).zoom;
 
           // Always open images as a new document tab with correct dimensions
           const newDoc: DocumentTab = {
@@ -702,7 +647,7 @@ export default function App() {
             panX: 0,
             panY: 0,
             showGrid: false,
-            showRulers: true,
+            showRulers: false,
             snapToGrid: false,
             beforeAfter: false,
             beforeAfterSplit: 50,
@@ -1019,6 +964,12 @@ export default function App() {
 
   const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId);
 
+  const showEditArea = (op: AiEditOperation) => {
+    if (!activeDoc || op.maskData.length !== activeDoc.width * activeDoc.height) return;
+    const selection = combineSelections(null, op.maskData, activeDoc.width, activeDoc.height, 'replace');
+    updateActiveDoc((d) => ({ ...d, selection }));
+  };
+
   const pickColor = (hex: string) => {
     setForegroundColor(hex);
     setRecentColors((prev) => [hex, ...prev.filter((c) => c !== hex)].slice(0, 12));
@@ -1049,7 +1000,36 @@ export default function App() {
         }}
       />
 
-      <TopBar
+      {!proMode && (
+        <header className="simple-top">
+          <strong>Lumina</strong>
+          <button type="button" onClick={() => fileInputRef.current?.click()}>Open</button>
+          <button type="button" onClick={handleUndo} disabled={!activeDoc || activeDoc.historyIndex <= 0}>Undo</button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={!activeDoc || activeDoc.historyIndex >= activeDoc.history.length - 1}
+          >
+            Redo
+          </button>
+          <button
+            type="button"
+            disabled={!activeDoc}
+            aria-pressed={comparing}
+            onPointerDown={() => setComparing(true)}
+            onPointerUp={() => setComparing(false)}
+            onPointerLeave={() => setComparing(false)}
+            onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && setComparing(true)}
+            onKeyUp={() => setComparing(false)}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            Hold to compare
+          </button>
+          <button type="button" disabled={!activeDoc} onClick={() => setShowExport(true)}>Export</button>
+          <button type="button" onClick={() => setProMode(true)}>Pro tools</button>
+        </header>
+      )}
+      {proMode && <TopBar
         doc={activeDoc}
         activeTool={activeTool}
         selectionMode={selectionMode}
@@ -1150,7 +1130,13 @@ export default function App() {
         onFlipLayer={handleFlipLayer}
         onRotateLayer90={handleRotateLayer90}
         autosaveStatus={autosaveStatus}
-      />
+      />}
+
+      {aiOffline && (
+        <div className="banner" role="status">
+          Connecting to the AI service… You can open photos now; AI edits work once it is ready.
+        </div>
+      )}
 
       {importError && (
         <div
@@ -1178,7 +1164,7 @@ export default function App() {
       )}
 
       {/* Document Tabs Bar */}
-      <div
+      {proMode && <div
         className="lumina-document-tabs"
         style={{
           height: 28,
@@ -1230,11 +1216,14 @@ export default function App() {
             </div>
           );
         })}
-      </div>
+        <button type="button" className="exit-pro" onClick={() => setProMode(false)}>
+          Simple view
+        </button>
+      </div>}
 
       {/* Main Workspace */}
-      <div className="lumina-workspace">
-        <LeftToolbar
+      <div className={proMode ? 'lumina-workspace' : 'simple-workspace'}>
+        {proMode && <LeftToolbar
           activeTool={activeTool}
           onSelectTool={(tool) => {
             if (tool !== 'hand' && tool !== 'zoom') setRelightDraft(null);
@@ -1256,14 +1245,16 @@ export default function App() {
             setForegroundColor('#ffffff');
             setBackgroundColor('#000000');
           }}
-        />
+        />}
 
         {activeDoc ? (
           <CanvasViewport
-            doc={relightPreview?.doc ?? activeDoc}
+            doc={comparing ? { ...activeDoc, aiOperations: [], selection: null } : relightPreview?.doc ?? activeDoc}
             measuredRelightOpId={measuredRelightOpId}
             onRelightMeasured={onRelightMeasured}
-            activeTool={relightPreview && activeTool !== 'hand' && activeTool !== 'zoom' ? 'none' : activeTool}
+            activeTool={
+              !proMode ? areaTool : relightPreview && activeTool !== 'hand' && activeTool !== 'zoom' ? 'none' : activeTool
+            }
             editingMask={editingMask}
             brush={brush}
             selectionMode={selectionMode}
@@ -1295,7 +1286,7 @@ export default function App() {
             }
             onPickColor={pickColor}
             onDropFiles={handleOpenImageFiles}
-            showSelectionMaskOverlay={Boolean(relightPreview) || srShowMaskOverlay}
+            showSelectionMaskOverlay={!proMode || Boolean(relightPreview) || srShowMaskOverlay}
             smartRemoveStatus={
               srSegmenting || srProcessing
                 ? {
@@ -1337,13 +1328,33 @@ export default function App() {
             }}
           />
         ) : (
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#71717a' }}>
-            Create or open an image to start editing.
+          <div className="welcome" onDragOver={(e) => e.preventDefault()} onDrop={(e) => {
+            e.preventDefault();
+            if (e.dataTransfer.files.length) handleOpenImageFiles(e.dataTransfer.files);
+          }}>
+            <h1>Edit photos by asking</h1>
+            <p>Open a photo, then say what you want changed.</p>
+            <button type="button" className="primary" onClick={() => fileInputRef.current?.click()}>
+              Open a photo
+            </button>
           </div>
         )}
 
+        {!proMode && activeDoc && (
+          <aside className="chat-panel">
+            <ChatThread doc={activeDoc} conversation={conversation} onShowArea={showEditArea} />
+            <CommandBar
+              conversation={conversation}
+              suggestions={conversation.messages.length === 0 ? suggestEdits(visualContext) : []}
+              areaTool={areaTool}
+              onAreaTool={setAreaTool}
+              selectionDocId={activeDoc.selection?.active ? activeDoc.id : undefined}
+            />
+          </aside>
+        )}
+
         {/* Right Sidebar */}
-        <aside
+        {proMode && <aside
           className="lumina-sidebar"
           style={{
             backgroundColor: '#202024',
@@ -1750,541 +1761,17 @@ export default function App() {
 
                 <div style={{ flex: 1, overflow: 'hidden' }}>
                   {aiSubTab === 'conversational' ? (
+                    <div className="pro-chat">
+                    <ChatThread doc={activeDoc} conversation={conversation} onShowArea={showEditArea} />
+                    <CommandBar conversation={conversation} suggestions={[]} />
                     <ConversationalPanel
                       doc={activeDoc}
-                      slmStatus={slmStatus}
                       providerStatus={providerStatus}
                       onChangeProviderMode={async (mode) => {
                         const updated = await setAiProviderMode(mode);
                         if (updated) setProviderStatus(updated);
                       }}
                       visualContext={visualContext}
-                      stage={convStage}
-                      clarificationMsg={convClarification}
-                      answerMsg={convAnswer}
-                      errorMsg={convError}
-                      pendingOpId={convPendingOpId}
-                      onSubmitCommand={async (cmd) => {
-                        setRelightDraft(null);
-                        setGuided(null);
-                        if (!activeLayer?.canvas) {
-                          setConvError('Select a raster image layer first.');
-                          return;
-                        }
-                        const targetDocId = activeDoc.id;
-                        const targetLayerId = activeLayer.id;
-                        setConvError(null);
-                        setConvClarification(null);
-                        setConvAnswer(null);
-                        setConvStage('Understanding command');
-
-                        // Remove any unaccepted pending preview before starting a new command
-                        if (convPendingOpId) {
-                          updateActiveDoc((d) => ({
-                            ...d,
-                            aiOperations: (d.aiOperations ?? []).filter((o) => o.id !== convPendingOpId),
-                          }));
-                          setConvPendingOpId(null);
-                        }
-
-                        const workingCanvas = getWorkingLayerCanvas(activeDoc, activeLayer);
-                        const stateSig = getLayerStateSignature(activeDoc, targetLayerId);
-                        const visualCtx = await getOrAnalyzeVisualContext(targetDocId, stateSig, workingCanvas);
-                        setVisualContext(visualCtx);
-
-                        // Handle non-editing visual questions directly without modifying the image
-                        if (isVisualQuestion(cmd)) {
-                          setConvAnswer(answerVisualQuestion(cmd, visualCtx));
-                          setConvStage('idle');
-                          return;
-                        }
-
-                        // 0. Check Unified Editor Action Registry (layers, text, transform, align, crop, resize, rotate)
-                        const editorPlan = planAiEditorActions(cmd, activeDoc);
-                        let docForAdjustments = activeDoc;
-                        if (editorPlan.commands.length > 0) {
-                          const execRes = executeAiEditorCommands(activeDoc, editorPlan.commands);
-                          if (execRes.errors.length > 0 && execRes.executedDescriptions.length === 0) {
-                            setConvError(execRes.errors.join(' '));
-                            setConvStage('Failed');
-                            return;
-                          }
-                          docForAdjustments = execRes.doc;
-                          updateActiveDoc(() => execRes.doc, editorPlan.summary || 'AI Editor Action');
-                          if (editorPlan.remainingAdjustmentClauses.length === 0) {
-                            setConvAnswer(`Executed: ${execRes.executedDescriptions.join('; ')}`);
-                            setConvStage('Applied');
-                            return;
-                          }
-                        }
-
-                        const adjCommand =
-                          editorPlan.commands.length > 0 && editorPlan.remainingAdjustmentClauses.length > 0
-                            ? editorPlan.remainingAdjustmentClauses.join(', ')
-                            : cmd;
-                        const prevConvOps = (docForAdjustments.aiOperations ?? []).filter(
-                          (o) => o.conversational && !o.conversational.isPreview
-                        );
-                        let parserSource: 'slm' | 'rule-based-fallback' = 'rule-based-fallback';
-                        let slmModelId: string | undefined;
-                        let plan = planConversationalOperations(adjCommand, {
-                          hasActiveSelection: Boolean(docForAdjustments.selection?.active),
-                          previousConversationalOps: prevConvOps,
-                          visualContext: visualCtx,
-                        });
-
-                        if (plan.guidedTargets) {
-                          srSegAbortRef.current?.abort();
-                          setGuided({ names: plan.guidedTargets, first: null });
-                          setAiSubTab('smart-remove');
-                          setActiveTool('smart-remove');
-                          setSelectionMode('replace');
-                          setSrShowMaskOverlay(true);
-                          setSrOriginalAiMask(null);
-                          setSrConfidence(null);
-                          setSrError(null);
-                          setSrStage('idle');
-                          updateActiveDoc(d => ({ ...d, selection: null }));
-                          setConvStage('idle');
-                          return;
-                        }
-                        // The language model only fills in for commands the rules could not read.
-                        // It must not replace a precise plan or a policy refusal.
-                        if (slmStatus?.enabled && plan.allowSlmFallback) {
-                          const slmRes = await tryParseWithSlm(adjCommand, undefined, visualCtx);
-                          if (slmRes && slmRes.plan.operations.length > 0) {
-                            plan = slmRes.plan;
-                            parserSource = 'slm';
-                            slmModelId = slmRes.modelId;
-                          }
-                        }
-
-                        if (plan.action === 'undo') {
-                          handleUndo();
-                          setConvStage('idle');
-                          return;
-                        }
-                        if (plan.action === 'redo') {
-                          handleRedo();
-                          setConvStage('idle');
-                          return;
-                        }
-                        if (plan.action === 'clarify') {
-                          setConvClarification(plan.clarificationQuestion ?? 'Please clarify your editing instruction.');
-                          setConvStage('idle');
-                          return;
-                        }
-                        if (plan.action === 'plan' && plan.operations.length === 0) {
-                          setConvError('Could not generate any valid adjustments for that instruction. Try specifying a change (e.g. brighten, warm up, increase contrast) or target region.');
-                          setConvStage('Failed');
-                          return;
-                        }
-
-                        // Targeted refinement of an existing single or grouped Edit Card
-                        if (plan.action === 'refine_plan' && plan.refinement) {
-                          const ref = plan.refinement;
-                          const targetOp = prevConvOps.find((o) => o.id === ref.targetOpId);
-                          if (!targetOp?.conversational) {
-                            setConvClarification('No previous conversational edit found to refine.');
-                            setConvStage('idle');
-                            return;
-                          }
-
-                          let exclMask: Uint8Array | null = null;
-                          if (ref.kind === 'exclude_region' && ref.excludeRegion) {
-                            setConvStage('Resolving target region');
-                            const res = await resolveRegionToMask(
-                              ref.excludeRegion,
-                              workingCanvas,
-                              stateSig,
-                              activeDoc.selection
-                            );
-                            exclMask = res.mask;
-                          }
-
-                          updateActiveDoc((d) => ({
-                            ...d,
-                            aiOperations: (d.aiOperations ?? []).map((o) => {
-                              if (o.id !== targetOp.id || !o.conversational) return o;
-                              const conv = o.conversational;
-
-                              if (ref.kind === 'scale_all' && ref.multiplier) {
-                                return {
-                                  ...o,
-                                  conversational: {
-                                    ...conv,
-                                    intensityScale: Math.max(0.1, Math.min(2.0, Number((conv.intensityScale * ref.multiplier).toFixed(2)))),
-                                    interpretedSummary: `${conv.interpretedSummary} (${ref.summary})`,
-                                  },
-                                };
-                              }
-
-                              const applyParamEdit = (
-                                adj: Partial<BasicAdjustments>,
-                                effects?: typeof conv.effects,
-                                lighting?: typeof conv.lighting,
-                                subOperationId?: string
-                              ) => {
-                                if (ref.targetSubOperationId && subOperationId !== ref.targetSubOperationId) {
-                                  return { nextAdj: adj, nextEffects: effects, nextLighting: lighting };
-                                }
-                                const nextAdj = { ...adj };
-                                const nextEffects = effects ? { ...effects } : undefined;
-                                let nextLighting = lighting ? { ...lighting } : undefined;
-                                if (ref.kind === 'remove_param' && ref.paramKey) {
-                                  if (ref.paramKey === 'vignette' && nextEffects) delete nextEffects.vignette;
-                                  else if (ref.paramKey === 'blur' && nextEffects) delete nextEffects.blur;
-                                  else if (ref.paramKey === 'sharpen' && nextEffects) delete nextEffects.sharpen;
-                                  else if (ref.paramKey === 'lighting') nextLighting = undefined;
-                                  else delete nextAdj[ref.paramKey as keyof BasicAdjustments];
-                                } else if (ref.kind === 'scale_param' && ref.paramKey && ref.multiplier) {
-                                  const k = ref.paramKey as keyof BasicAdjustments;
-                                  if (typeof nextAdj[k] === 'number') {
-                                    nextAdj[k] = Number(((nextAdj[k] as number) * ref.multiplier).toFixed(2));
-                                  }
-                                } else if (ref.kind === 'update_sub_region_param' && ref.paramKey && ref.delta) {
-                                  const k = ref.paramKey as keyof BasicAdjustments;
-                                  const value = Number(((nextAdj[k] ?? 0) + ref.delta).toFixed(2));
-                                  nextAdj[k] = k === 'temperature' ? Math.max(-100, Math.min(100, value)) : value;
-                                }
-                                return { nextAdj, nextEffects, nextLighting };
-                              };
-
-                              const nextSubs = conv.subOperations?.map((sub) => {
-                                if (ref.kind === 'exclude_region' && exclMask) {
-                                  const isTargetExcl = sub.regionLabel.toLowerCase() === (ref.excludeRegion?.type === 'semantic' ? ref.excludeRegion.target : '');
-                                  if (isTargetExcl) return { ...sub, enabled: false };
-                                  const updatedMask = combineRegionMasks('exclude', sub.maskData, exclMask);
-                                  return {
-                                    ...sub,
-                                    maskData: updatedMask,
-                                    maskPreviewUrl: createMaskPreviewDataUrl(updatedMask, activeDoc.width, activeDoc.height),
-                                  };
-                                }
-                                if (
-                                  ref.kind === 'update_sub_region_param' &&
-                                  ref.targetRegionLabel &&
-                                  !sub.regionLabel.toLowerCase().includes(ref.targetRegionLabel)
-                                ) {
-                                  return sub;
-                                }
-                                const { nextAdj, nextEffects, nextLighting } = applyParamEdit(
-                                  sub.adjustments,
-                                  sub.effects,
-                                  sub.lighting,
-                                  sub.id
-                                );
-                                return { ...sub, adjustments: nextAdj, effects: nextEffects, lighting: nextLighting };
-                              });
-
-                              const { nextAdj, nextEffects, nextLighting } = applyParamEdit(
-                                conv.adjustments,
-                                conv.effects,
-                                conv.lighting,
-                                conv.subOperations?.[0]?.id
-                              );
-                              const nextOpMask =
-                                ref.kind === 'exclude_region' && exclMask
-                                  ? combineRegionMasks('exclude', o.maskData, exclMask)
-                                  : o.maskData;
-
-                              return {
-                                ...o,
-                                maskData: nextOpMask,
-                                maskPreviewUrl: createMaskPreviewDataUrl(nextOpMask, activeDoc.width, activeDoc.height),
-                                conversational: {
-                                  ...conv,
-                                  adjustments: nextAdj,
-                                  effects: nextEffects,
-                                  lighting: nextLighting,
-                                  subOperations: nextSubs,
-                                  interpretedSummary: `${conv.interpretedSummary} (${ref.summary})`,
-                                },
-                              };
-                            }),
-                          }), 'Refine Conversational Plan');
-                          setConvStage('Applied');
-                          return;
-                        }
-
-                        // Preview-first workflow for single or multi-operation plan (including Smart Remove)
-                        const ctrl = new AbortController();
-                        convAbortRef.current = ctrl;
-                        try {
-                          setConvStage('Resolving target region');
-                          const removalItems = plan.operations.filter((op) => op.isRemoval);
-                          const adjustItems = plan.operations.filter((op) => !op.isRemoval);
-
-                          let currentWorkingCanvas = workingCanvas;
-                          let currentStateSig = stateSig;
-                          let committedRemovalOp: AiEditOperation | null = null;
-
-                          if (removalItems.length > 0) {
-                            const rem = removalItems[0];
-                            const resolvedRem = await resolveRegionToMask(
-                              rem.region,
-                              currentWorkingCanvas,
-                              currentStateSig,
-                              activeDoc.selection,
-                              ctrl.signal
-                            );
-                            if (ctrl.signal.aborted) return;
-
-                            const remSel = combineSelections(
-                              null,
-                              resolvedRem.mask,
-                              activeDoc.width,
-                              activeDoc.height,
-                              'replace'
-                            );
-                            if (!remSel) {
-                              setConvError('Could not isolate target region to remove.');
-                              setConvStage('Failed');
-                              return;
-                            }
-
-                            // Pure conversational removal: hand off to Smart Remove human-in-the-loop boundary refinement!
-                            if (adjustItems.length === 0) {
-                              setSrOriginalAiMask(new Uint8Array(resolvedRem.mask));
-                              setSrMethod(resolvedRem.method);
-                              setSrStage('selection_ready');
-                              setAiSubTab('smart-remove');
-                              setActiveTool('smart-remove');
-                              updateActiveDoc(
-                                (d) => ({ ...d, selection: remSel }),
-                                'Conversational Object Selection'
-                              );
-                              setConvStage('idle');
-                              return;
-                            }
-
-                            // Combined workflow: execute Smart Remove first, then preview adjustments on updated state
-                            setConvStage('Preparing adjustment');
-                            committedRemovalOp = await runSmartRemovePipeline({
-                              layerCanvas: currentWorkingCanvas,
-                              layerId: targetLayerId,
-                              selection: remSel,
-                              mode: inpaintMode,
-                              ...srMaskParameters,
-                              variantCount: srVariantCount,
-                              segmentationMethod: resolvedRem.method,
-                              signal: ctrl.signal,
-                            });
-                            if (ctrl.signal.aborted) return;
-
-                            const updatedDoc: DocumentTab = {
-                              ...activeDoc,
-                              aiOperations: [...(activeDoc.aiOperations ?? []), committedRemovalOp],
-                            };
-                            currentWorkingCanvas = getWorkingLayerCanvas(updatedDoc, activeLayer);
-                            currentStateSig = getLayerStateSignature(updatedDoc, targetLayerId);
-                          }
-
-                          const subOps: ConversationalSubOperation[] = [];
-                          let anyAiMask = false;
-                          let firstModelUsed: string | undefined;
-
-                          for (const item of adjustItems) {
-                            const resolved = await resolveRegionToMask(
-                              item.region,
-                              currentWorkingCanvas,
-                              currentStateSig,
-                              activeDoc.selection,
-                              ctrl.signal
-                            );
-                            if (ctrl.signal.aborted) return;
-
-                            const validation = validateMaskForInpaint(resolved.mask, activeDoc.width, activeDoc.height);
-                            if (!validation.valid) continue;
-
-                            if (resolved.usedAiModel) anyAiMask = true;
-                            if (resolved.modelUsed && !firstModelUsed) firstModelUsed = resolved.modelUsed;
-
-                            subOps.push({
-                              id: crypto.randomUUID(),
-                              operationType: item.operationType,
-                              label: item.label,
-                              regionLabel: item.regionLabel,
-                              regionSpec: item.region,
-                              maskData: resolved.mask,
-                              maskPreviewUrl: createMaskPreviewDataUrl(resolved.mask, activeDoc.width, activeDoc.height),
-                              maskAreaPercent: validation.areaPercent,
-                              segmentationMethod: resolved.method,
-                              executionType: resolved.usedAiModel ? 'ai-assisted' : 'parametric',
-                              adjustments: item.parameters,
-                              lighting: item.lighting,
-                              effects: item.effects,
-                              enabled: true,
-                              intensityScale: 1.0,
-                              modelUsed: resolved.modelUsed,
-                            });
-                          }
-
-                          if (ctrl.signal.aborted || activeTabId !== targetDocId) return;
-
-                          if (subOps.length === 0) {
-                            setConvError('Resolved region masks were empty.');
-                            setConvStage('Failed');
-                            return;
-                          }
-
-                          setConvStage('Rendering preview');
-                          const opId = crypto.randomUUID();
-                          const primarySub = subOps[0];
-                          const executionType = anyAiMask ? 'ai-assisted' : 'parametric';
-                          const newOp: AiEditOperation = {
-                            id: opId,
-                            kind: 'relight',
-                            operationName:
-                              subOps.length > 1
-                                ? `AI Plan (${subOps.length} edits)`
-                                : plan.operations[0].presetName
-                                  ? `Preset: ${plan.operations[0].presetName}`
-                                  : `AI ${plan.operations[0].operationType.replace('_', ' ')}`,
-                            prompt: cmd,
-                            enabled: true,
-                            targetLayerId,
-                            region: { x: 0, y: 0, width: activeDoc.width, height: activeDoc.height },
-                            maskData: primarySub.maskData,
-                            maskPreviewUrl: primarySub.maskPreviewUrl,
-                            maskAreaPercent: primarySub.maskAreaPercent,
-                            segmentationMethod: primarySub.segmentationMethod,
-                            inpaintingModel: firstModelUsed || 'Parametric Engine',
-                            processingMode: 'balanced',
-                            parameters: { dilation: 0, feather: 0, includeShadow: false },
-                            seed: 0,
-                            processingTimeMs: 0,
-                            resolutionProcessed: `${activeDoc.width}×${activeDoc.height}px`,
-                            isGenerative: false,
-                            aiFootprintEstimate: anyAiMask
-                              ? 'SAM Mask + Parametric (0 generative pixels)'
-                              : 'Parametric CPU (0 generative pixels)',
-                            status: 'completed',
-                            variants: [],
-                            activeVariantIndex: 0,
-                            createdAt: Date.now(),
-                            conversational: {
-                              rawCommand: cmd,
-                              interpretedSummary: plan.summary,
-                              operationType: subOps.length > 1 ? 'grouped_plan' : primarySub.operationType,
-                              regionLabel:
-                                subOps.length > 1
-                                  ? Array.from(new Set(subOps.map((s) => s.regionLabel))).join(', ')
-                                  : primarySub.regionLabel,
-                              regionSpec: primarySub.regionSpec,
-                              executionType,
-                              adjustments: primarySub.adjustments,
-                              lighting: primarySub.lighting,
-                              effects: primarySub.effects,
-                              presetName: plan.operations[0].presetName,
-                              intensityScale: 1.0,
-                              pixelGeneration: 'None',
-                              modelUsed: firstModelUsed,
-                              parserSource,
-                              slmModelId,
-                              isPreview: true,
-                              subOperations: subOps,
-                            },
-                          };
-
-                          const isLocalized = subOps.length === 1 && primarySub.regionSpec.type !== 'global';
-                          const previewSel = isLocalized
-                            ? combineSelections(null, primarySub.maskData, activeDoc.width, activeDoc.height, 'replace')
-                            : activeDoc.selection;
-
-                          updateActiveDoc((d) => ({
-                            ...d,
-                            aiOperations: [
-                              ...(d.aiOperations ?? []),
-                              ...(committedRemovalOp ? [committedRemovalOp] : []),
-                              newOp,
-                            ],
-                            selection: previewSel,
-                          }));
-                          setConvPendingOpId(opId);
-                          setConvStage('Ready to apply');
-                        } catch (err) {
-                          if (err instanceof DOMException && err.name === 'AbortError') {
-                            setConvStage('idle');
-                          } else {
-                            setConvError(err instanceof Error ? err.message : 'Failed to process command');
-                            setConvStage('Failed');
-                          }
-                        } finally {
-                          convAbortRef.current = null;
-                        }
-                      }}
-                      onCancelPending={() => {
-                        convAbortRef.current?.abort();
-                        setConvStage('idle');
-                      }}
-                      onAcceptPending={() => {
-                        if (!convPendingOpId) return;
-                        const acceptedId = convPendingOpId;
-                        const acceptedOp = activeDoc.aiOperations?.find((o) => o.id === acceptedId);
-                        const processingTimeMs = acceptedOp && acceptRelightMeasurement(acceptedOp, 'apply');
-                        setConvPendingOpId(null);
-                        setConvStage('Applied');
-                        updateActiveDoc(
-                          (d) => ({
-                            ...d,
-                            selection: null,
-                            aiOperations: (d.aiOperations ?? []).map((o) =>
-                              o.id === acceptedId && o.conversational
-                                ? {
-                                    ...o,
-                                    processingTimeMs: processingTimeMs ?? o.processingTimeMs,
-                                    conversational: { ...o.conversational, isPreview: false },
-                                  }
-                                : o
-                            ),
-                          }),
-                          acceptedOp?.operationName || 'Conversational AI Edit'
-                        );
-                      }}
-                      onRejectPending={() => {
-                        if (!convPendingOpId) return;
-                        const idToRemove = convPendingOpId;
-                        setConvPendingOpId(null);
-                        setConvStage('idle');
-                        updateActiveDoc((d) => ({
-                          ...d,
-                          aiOperations: (d.aiOperations ?? []).filter((o) => o.id !== idToRemove),
-                          selection: null,
-                        }));
-                      }}
-                      onUpdatePendingIntensity={(scale) => {
-                        if (!convPendingOpId) return;
-                        updateActiveDoc((d) => ({
-                          ...d,
-                          aiOperations: (d.aiOperations ?? []).map((o) =>
-                            o.id === convPendingOpId && o.conversational
-                              ? { ...o, conversational: { ...o.conversational, intensityScale: scale } }
-                              : o
-                          ),
-                        }));
-                      }}
-                      onMorphPendingMask={(delta) => {
-                        if (!convPendingOpId) return;
-                        const op = activeDoc.aiOperations?.find((o) => o.id === convPendingOpId);
-                        if (!op) return;
-                        const morphed = morphMask(op.maskData, activeDoc.width, activeDoc.height, delta);
-                        const nextSel = combineSelections(null, morphed, activeDoc.width, activeDoc.height, 'replace');
-                        updateActiveDoc((d) => ({
-                          ...d,
-                          selection: nextSel,
-                          aiOperations: (d.aiOperations ?? []).map((o) =>
-                            o.id === convPendingOpId
-                              ? replaceRelightMask(o, undefined, {
-                                  maskData: morphed,
-                                  maskPreviewUrl: createMaskPreviewDataUrl(morphed, activeDoc.width, activeDoc.height),
-                                  maskAreaPercent: validateMaskForInpaint(morphed, activeDoc.width, activeDoc.height).areaPercent,
-                                  segmentationMethod: 'Refined Region Mask',
-                                })
-                              : o
-                          ),
-                        }));
-                      }}
                       onToggleOperation={(opId) =>
                         updateActiveDoc(
                           (d) => ({
@@ -2372,7 +1859,7 @@ export default function App() {
                         const subs = op.conversational?.subOperations;
                         const sub = subId ? subs?.find((s) => s.id === subId) : subs?.[0];
                         const targetMask = sub ? sub.maskData : op.maskData;
-                        if (op.kind === 'relight' && op.conversational && !op.conversational.isPreview && !convPendingOpId &&
+                        if (op.kind === 'relight' && op.conversational && !op.conversational.isPreview &&
                             targetMask.length === activeDoc.width * activeDoc.height) {
                           setRelightDraft({
                             docId: activeDoc.id, opId, subId: sub?.id, original: targetMask, mask: targetMask,
@@ -2419,40 +1906,9 @@ export default function App() {
                         updateActiveDoc((d) => ({ ...d, beforeAfter: !d.beforeAfter }))
                       }
                     />
+                    </div>
                   ) : (
                     <SmartRemovePanel
-                guidedControls={guided && (
-                  <div>
-                    <p>Select and refine the mask for <strong>{guided.names[guided.first ? 1 : 0]}</strong>.</p>
-                    <button disabled={!activeDoc.selection?.active || srSegmenting} onClick={() => {
-                      const selected = activeDoc.selection;
-                      if (!selected?.active) return;
-                      if (!guided.first) {
-                        setGuided({ ...guided, first: { ...selected, mask: selected.mask.slice() } });
-                        updateActiveDoc(d => ({ ...d, selection: null }));
-                        setSrOriginalAiMask(null);
-                        setSrConfidence(null);
-                        setActiveTool('smart-remove');
-                        setSelectionMode('replace');
-                      } else {
-                        const selection = combineSelections(guided.first, selected.mask, activeDoc.width, activeDoc.height, 'add');
-                        updateActiveDoc(d => ({ ...d, selection }), 'Review combined removal mask');
-                        setSrOriginalAiMask(selection?.mask.slice() ?? null);
-                        setSrMethod(`Guided selection: ${guided.names.join(' + ')}`);
-                        setSrStage('selection_ready');
-                        setGuided(null);
-                      }
-                    }}>{guided.first ? 'Review combined mask' : 'Confirm first mask'}</button>
-                    <button onClick={() => {
-                      srSegAbortRef.current?.abort();
-                      setSrSegmenting(false);
-                      setGuided(null);
-                      setSrStage('idle');
-                      setSrOriginalAiMask(null);
-                      updateActiveDoc(d => ({ ...d, selection: null }));
-                    }}>Cancel guided removal</button>
-                  </div>
-                )}
                 doc={activeDoc}
                 activeTool={activeTool}
                 brush={brush}
@@ -2766,9 +2222,12 @@ export default function App() {
               />
             )}
           </div>
-        </aside>
+        </aside>}
       </div>
 
+      {showExport && activeDoc && (
+        <ExportSheet doc={activeDoc} onClose={() => setShowExport(false)} onSaveProject={handleSaveProject} />
+      )}
       {showNewModal && (
         <NewDocModal onClose={() => setShowNewModal(false)} onCreate={handleCreateNewDoc} />
       )}
