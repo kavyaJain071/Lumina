@@ -204,13 +204,17 @@ export function useConversation(options: Options) {
             (generating ? '' : ' If you cancel, the removal runs on this computer.')
         );
         sessionStorage.setItem(GPU_CONSENT_KEY, agreed ? 'yes' : 'no');
-        if (!agreed && generating) return;
+        if (!agreed && generating) {
+          // Say so: a browser can also cancel the question without showing it.
+          say(doc.id, { from: 'lumina', text: 'Nothing was sent. Creating new content needs your OK to use the GPU service. Press Confirm to be asked again.' });
+          return;
+        }
       }
     }
     const action = pendingAction;
     setPending(null);
     void run(action.command, (context) => confirmPending(action, context));
-  }, [doc, pendingAction, remoteGpu, run]);
+  }, [doc, pendingAction, remoteGpu, run, say]);
 
   const cancelPending = useCallback(() => {
     if (!doc) return;
