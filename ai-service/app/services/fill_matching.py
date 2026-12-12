@@ -4,7 +4,7 @@ import numpy as np
 
 MAX_COLOR_SHIFT = 12.0
 MAX_GRAIN = 8.0
-NEW_OBJECT_SIDE = 1024
+GENERATION_SIDE = 1024
 
 
 def _ring(hole: np.ndarray) -> np.ndarray:
@@ -47,18 +47,25 @@ def match_surroundings(original: np.ndarray, filled: np.ndarray, mask: np.ndarra
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def enlarge_for_generation(rgb: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """SDXL draws best near 1024 px. Returns the resized image and a 0/255 mask of the same size."""
+    height, width = mask.shape
+    scale = GENERATION_SIDE / max(width, height)
+    size = (max(64, round(width * scale / 8) * 8), max(64, round(height * scale / 8) * 8))
+    image = cv2.resize(rgb, size, interpolation=cv2.INTER_LANCZOS4)
+    hole = cv2.resize(np.where(mask > 10, 255, 0).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+    return image, hole
+
+
 def prepare_new_object(rgb: np.ndarray, mask: np.ndarray, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """
     Input for drawing a new object. SDXL keeps much of what it is handed, so the
     original pixels come back and no object appears. The hole is refilled from its
     surroundings plus noise, and the crop enlarged so a small object gets enough
-    pixels. Returns the enlarged image and a 0/255 mask of the same size.
+    pixels.
     """
-    height, width = mask.shape
-    scale = NEW_OBJECT_SIDE / max(width, height)
-    size = (max(64, round(width * scale / 8) * 8), max(64, round(height * scale / 8) * 8))
-    image = cv2.resize(rgb, size, interpolation=cv2.INTER_LANCZOS4)
-    hole = cv2.resize(np.where(mask > 10, 255, 0).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+    image, hole = enlarge_for_generation(rgb, mask)
+    size = (hole.shape[1], hole.shape[0])
 
     small = 256 / max(size)
     shrunk = cv2.resize(image, None, fx=small, fy=small, interpolation=cv2.INTER_AREA)
