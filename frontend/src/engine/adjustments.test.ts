@@ -29,6 +29,18 @@ describe('BasicAdjustments Engine', () => {
     expect(expImg.data[0]).toBeGreaterThan(150);
   });
 
+  it('keeps black black and does not clip bright detail', () => {
+    const black = makeImageData(0, 0, 0);
+    applyBasicAdjustmentsToImageData(black, { ...DEFAULT_ADJUSTMENTS, temperature: 80, exposure: 0.5 });
+    expect(Array.from(black.data.slice(0, 3))).toEqual([0, 0, 0]);
+
+    const bright = [makeImageData(220, 220, 220), makeImageData(240, 240, 240)];
+    for (const img of bright) applyBasicAdjustmentsToImageData(img, { ...DEFAULT_ADJUSTMENTS, exposure: 1 });
+    expect(bright[0].data[0]).toBeGreaterThan(220);
+    expect(bright[1].data[0]).toBeGreaterThan(bright[0].data[0]);
+    expect(bright[1].data[0]).toBeLessThan(255);
+  });
+
   it('respects selection/mask alpha weighting', () => {
     const img = {
       width: 2,
@@ -59,8 +71,8 @@ describe('BasicAdjustments Engine', () => {
       hue: 24, saturation: 15, vibrance: 21,
     }, new Uint8Array([255, 128, 255, 255, 64, 0]));
     expect(Array.from(img.data)).toEqual([
-      66, 80, 243, 255, 18, 210, 184, 128, 180, 42, 75, 0,
-      201, 192, 167, 255, 243, 217, 205, 255, 0, 255, 140, 255,
+      65, 83, 240, 255, 16, 210, 184, 128, 180, 42, 75, 0,
+      202, 192, 167, 255, 243, 217, 205, 255, 0, 255, 140, 255,
     ]);
   });
 });
