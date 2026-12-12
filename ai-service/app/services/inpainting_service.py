@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from PIL import Image
 from app.config import INFERENCE_TIMEOUT_SEC
-from app.services.fill_matching import is_hard_fill, match_surroundings
+from app.services.fill_matching import barely_changed, is_hard_fill, match_surroundings, prepare_new_object
 from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
 from app.services.preprocessing import compute_padded_crop_box, encode_image_png_base64
@@ -30,6 +30,8 @@ InpaintTask = Literal["remove", "replace", "add", "restyle"]
 # Typical draw of the reference laptop CPU (Ryzen 7 7730U), used only for estimates.
 CPU_WATTS = 15
 
+
+NEW_OBJECT_STYLE = ", photorealistic photograph, natural lighting, sharp detail"
 
 class GenerationUnavailable(RuntimeError):
     """New content was asked for and no diffusion model can make it."""
@@ -162,18 +164,28 @@ class InpaintingService:
             or (mode == "balanced" and sdxl_inpainting.available(allow_remote) and is_hard_fill(original, crop_mask))
         )
         if use_sdxl and preferred_provider != "stability":
+            sdxl_image, sdxl_mask = crop_rgb, binary_mask
+            text = None if task == "remove" else prompt.strip()
+            guidance = 1.0 if task == "remove" else 1.8
+            if task == "add":
+                filled, hole = prepare_new_object(original, crop_mask, seed)
+                sdxl_image, sdxl_mask = Image.fromarray(filled, mode="RGB"), Image.fromarray(hole, mode="L")
+                text = text[: 300 - len(NEW_OBJECT_STYLE)] + NEW_OBJECT_STYLE
+                guidance = 2.0
             try:
                 inpainted_rgb, sdxl_size = sdxl_inpainting.inpaint(
-                    crop_rgb,
-                    binary_mask,
+                    sdxl_image,
+                    sdxl_mask,
                     seed,
                     sdxl_deadline,
-                    None if task == "remove" else prompt.strip(),
+                    text,
                     # A restyle keeps the picture and changes its look.
                     0.55 if task == "restyle" else 0.99,
-                    1.0 if task == "remove" else 1.8,
+                    guidance,
                     allow_remote,
                 )
+                if inpainted_rgb.size != crop_rgb.size:
+                    inpainted_rgb = inpainted_rgb.resize(crop_rgb.size, Image.Resampling.LANCZOS)
             except SdxlUnavailable as exc:
                 fallback_reason = str(exc)
             except SdxlDeadlineExceeded:
@@ -247,6 +259,8 @@ class InpaintingService:
         }
         if fallback_reason:
             result["fallbackReason"] = fallback_reason
+        if task != "remove" and barely_changed(original, np.asarray(inpainted_rgb.convert("RGB")), crop_mask):
+            result["barelyChanged"] = True
         if route == "sdxl" and device == "remote-gpu":
             measured = sdxl_inpainting.last_remote_stats
             result.update({key: measured.get(key) for key in ("peakVramMb", "energyWh")})

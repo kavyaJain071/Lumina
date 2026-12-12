@@ -439,6 +439,7 @@ export async function confirmPending(pending: PendingAction, context: Conversati
 
   if (pending.type === 'generate') {
     context.onStage?.('Creating new pixels on the GPU');
+    let unchanged = false;
     const op = await runGenerativeEdit({
       layerCanvas: getWorkingLayerCanvas(doc, layer),
       layerId: layer.id,
@@ -447,8 +448,14 @@ export async function confirmPending(pending: PendingAction, context: Conversati
       prompt: pending.prompt,
       label: pending.label,
       signal: context.signal,
+      onBarelyChanged: () => {
+        unchanged = true;
+      },
     });
-    return { kind: 'edit', ops: [op], text: `Done: ${pending.label.toLowerCase()}. These pixels are AI-generated.`, notes: [] };
+    const text = unchanged
+      ? `The area barely changed, so "${pending.label.toLowerCase()}" may not have worked. Undo, then try a larger area or other words.`
+      : `Done: ${pending.label.toLowerCase()}. These pixels are AI-generated.`;
+    return { kind: 'edit', ops: [op], text, notes: [] };
   }
 
   // A hand-corrected area replaces what was detected.

@@ -557,6 +557,7 @@ interface InpaintResponse {
   patchPngBase64: string;
   aiFootprintEstimate?: string;
   fallbackReason?: string;
+  barelyChanged?: boolean;
 }
 
 interface InpaintRun {
@@ -618,6 +619,8 @@ export interface GenerativeEditOptions {
   prompt: string;
   label: string;
   signal?: AbortSignal;
+  /** Called when the model left the area looking almost as it was. */
+  onBarelyChanged?: () => void;
 }
 
 /** Creates new pixels with the diffusion model. There is no fallback: LaMa cannot follow a prompt. */
@@ -652,6 +655,7 @@ export async function runGenerativeEdit(opts: GenerativeEditOptions): Promise<Ai
     },
     opts.signal
   );
+  if (json.barelyChanged) opts.onBarelyChanged?.();
   const size = json.inferenceResolution ?? json.region;
   return {
     id: crypto.randomUUID(),

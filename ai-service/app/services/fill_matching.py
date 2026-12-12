@@ -1,9 +1,10 @@
-"""Makes a filled hole match its surroundings in color and grain."""
+"""Prepares holes for the fill models and checks what comes back."""
 import cv2
 import numpy as np
 
 MAX_COLOR_SHIFT = 12.0
 MAX_GRAIN = 8.0
+NEW_OBJECT_SIDE = 1024
 
 
 def _ring(hole: np.ndarray) -> np.ndarray:
@@ -44,6 +45,43 @@ def match_surroundings(original: np.ndarray, filled: np.ndarray, mask: np.ndarra
         out[hole] += noise[hole][:, None]
 
     return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def prepare_new_object(rgb: np.ndarray, mask: np.ndarray, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Input for drawing a new object. SDXL keeps much of what it is handed, so the
+    original pixels come back and no object appears. The hole is refilled from its
+    surroundings plus noise, and the crop enlarged so a small object gets enough
+    pixels. Returns the enlarged image and a 0/255 mask of the same size.
+    """
+    height, width = mask.shape
+    scale = NEW_OBJECT_SIDE / max(width, height)
+    size = (max(64, round(width * scale / 8) * 8), max(64, round(height * scale / 8) * 8))
+    image = cv2.resize(rgb, size, interpolation=cv2.INTER_LANCZOS4)
+    hole = cv2.resize(np.where(mask > 10, 255, 0).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+
+    small = 256 / max(size)
+    shrunk = cv2.resize(image, None, fx=small, fy=small, interpolation=cv2.INTER_AREA)
+    shrunk_hole = cv2.resize(hole, (shrunk.shape[1], shrunk.shape[0]), interpolation=cv2.INTER_NEAREST)
+    base = cv2.resize(cv2.inpaint(shrunk, shrunk_hole, 5, cv2.INPAINT_TELEA), size).astype(np.float32)
+
+    rng = np.random.default_rng(seed)
+    coarse = rng.normal(0.0, 1.0, (size[1] // 8 + 2, size[0] // 8 + 2, 3)).astype(np.float32)
+    noisy = base + cv2.resize(coarse, size, interpolation=cv2.INTER_CUBIC) * 55.0
+    image[hole > 0] = np.clip(noisy, 0, 255).astype(np.uint8)[hole > 0]
+    return image, hole
+
+
+def barely_changed(original: np.ndarray, result: np.ndarray, mask: np.ndarray) -> bool:
+    """True when under 1% of the area differs visibly, so nothing new was likely drawn."""
+    hole = mask > 10
+    if not hole.any():
+        return False
+    difference = np.abs(
+        cv2.GaussianBlur(original.astype(np.float32), (0, 0), 2.0)
+        - cv2.GaussianBlur(result.astype(np.float32), (0, 0), 2.0)
+    ).max(axis=2)
+    return float(np.mean(difference[hole] > 30.0)) < 0.01
 
 
 def is_hard_fill(original: np.ndarray, mask: np.ndarray) -> bool:

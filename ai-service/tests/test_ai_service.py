@@ -365,3 +365,28 @@ def test_slm_status_and_schema_validation():
     assert valid is not None
     assert len(valid["operations"]) == 1
     assert valid["operations"][0]["parameters"]["exposure"] == 2.0  # clamped safely
+
+
+def test_new_object_gets_a_refilled_enlarged_input():
+    from app.services.fill_matching import prepare_new_object
+
+    rgb = np.full((200, 300, 3), 180, dtype=np.uint8)
+    mask = np.zeros((200, 300), dtype=np.uint8)
+    mask[80:140, 100:160] = 255
+    image, hole = prepare_new_object(rgb, mask, seed=1)
+    assert image.shape[:2] == hole.shape and max(hole.shape) == 1024
+    # Noise where the object goes, the original everywhere else.
+    assert image[hole > 0].std() > 15
+    assert np.abs(image[hole == 0].astype(int) - 180).max() <= 1
+
+
+def test_barely_changed_spots_an_area_the_model_left_alone():
+    from app.services.fill_matching import barely_changed
+
+    original = np.full((100, 100, 3), 120, dtype=np.uint8)
+    mask = np.full((100, 100), 255, dtype=np.uint8)
+    faint = original + 8
+    drawn = original.copy()
+    drawn[40:60, 40:60] = 250
+    assert barely_changed(original, faint, mask)
+    assert not barely_changed(original, drawn, mask)

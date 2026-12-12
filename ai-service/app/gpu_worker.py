@@ -27,7 +27,7 @@ class SdxlRequest(BaseModel):
     maskBase64: str = Field(max_length=40_000_000)
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     prompt: str | None = Field(default=None, max_length=300)
-    strength: float = Field(default=0.99, gt=0, le=0.99)
+    strength: float = Field(default=0.99, gt=0, le=1.0)
     guidance: float = Field(default=1.0, ge=0, le=3)
 
 
