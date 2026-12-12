@@ -31,6 +31,10 @@ npm run dev
 docker compose up --build
 ```
 
+### Verify command accuracy
+
+Run `npm run bench:commands` from `frontend` after installing dependencies. It scores the rule planner on the original 30-command set and a PRD §11.1 set with five ambiguous and five invalid commands. Both sets share the 20 Appendix A commands. The command exits with an error if either score falls below 90%. Browser workflows and the optional SLM have separate acceptance checks.
+
 ### Verify cloud vision
 
 Set `GEMINI_API_KEY` and `GEMINI_VISION_MODEL` in the AI service environment. Use a model available to the test account and set `LUMINA_AI_MODE=free_cloud`. Start Uvicorn from `ai-service` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the project's Python environment.

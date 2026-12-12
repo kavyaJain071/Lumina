@@ -165,6 +165,16 @@ describe('Phase 11: Layer Transform, Text, Crop/Resize & AI Editor Control', () 
     });
   });
 
+  it('keeps spatial scopes in the conversational planner and still recognizes size requests', () => {
+    const doc = makeDoc();
+    for (const command of ['Can you improve the left half?', 'Brighten the lower half']) {
+      const plan = planAiEditorActions(command, doc);
+      expect(plan.commands).toEqual([]);
+      expect(plan.remainingAdjustmentClauses).toEqual([command]);
+    }
+    expect(planAiEditorActions('Make it half its current size', doc).commands[0]?.parameters.scale).toBe(0.5);
+  });
+
   it('executes natural-language AI editor commands through the shared action registry', () => {
     withMockDocument(() => {
       let doc = makeDoc();

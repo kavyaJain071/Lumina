@@ -109,6 +109,18 @@ describe('Phase 9: Conversational Execution, Empty-Plan Guard & Visual Intellige
     expect(ans).toContain('Note:');
   });
 
+  it('routes polite edit requests and visual questions to their respective handlers', () => {
+    expect(isVisualQuestion('Can you improve the left half?')).toBe(false);
+    expect(isVisualQuestion('Do something to the sky')).toBe(false);
+    expect(isVisualQuestion('Could you darken the sky a little?')).toBe(false);
+    expect(isVisualQuestion('Would you please increase the contrast?')).toBe(false);
+    expect(isVisualQuestion('Please brighten the sky a little?')).toBe(false);
+    expect(isVisualQuestion('Darken the sky a little?')).toBe(false);
+    expect(isVisualQuestion('Can you describe the lighting?')).toBe(true);
+    expect(isVisualQuestion('Could you tell me where the subject is?')).toBe(true);
+    expect(isVisualQuestion('Please tell me where the subject is?')).toBe(true);
+  });
+
   it('caches VisualContext per (docId, stateSignature) and invalidates when signature changes', async () => {
     clearVisualContextCache();
     const origFetch = globalThis.fetch;
