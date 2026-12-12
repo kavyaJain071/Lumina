@@ -57,6 +57,10 @@ function getLightOrigin(direction: LightDirection): [number, number] {
   }
 }
 
+// Keep at most one preview's geometry in memory. The weights are independent of the image, mask and intensity.
+const MAX_CACHED_LIGHT_PIXELS = 1024 * 1024;
+let cachedLightFalloff: { key: string; weights: Float64Array } | undefined;
+
 /**
  * 2D parametric directional lighting approximation with configurable direction,
  * softness, falloff, warmth, and intensity, masked by `maskAlpha`.
@@ -75,6 +79,22 @@ export function applyDirectionalLightToImageData(
   const spread = Math.max(0.35, 0.65 + lighting.softness * 0.85);
   const falloffPow = Math.max(0.4, lighting.falloff);
   const warmShift = (lighting.warmth / 100) * 32 * intensityScale;
+  const greenShift = warmShift * 0.25;
+  const blueShift = warmShift * 0.7;
+  const xOffsets = Float64Array.from({ length: width }, (_, x) => (x + 0.5) / width - ox);
+  const pixelCount = width * height;
+  let falloffWeights: Float64Array | undefined;
+  if (pixelCount <= MAX_CACHED_LIGHT_PIXELS) {
+    const key = `${width}:${height}:${ox}:${oy}:${spread}:${falloffPow}`;
+    if (cachedLightFalloff?.key !== key) {
+      const existingWeights = cachedLightFalloff?.weights;
+      const weights = existingWeights && existingWeights.length >= pixelCount
+        ? existingWeights : new Float64Array(pixelCount);
+      weights.fill(-1, 0, pixelCount);
+      cachedLightFalloff = { key, weights };
+    }
+    falloffWeights = cachedLightFalloff.weights;
+  }
 
   for (let y = 0; y < height; y++) {
     const ny = (y + 0.5) / height;
@@ -82,25 +102,27 @@ export function applyDirectionalLightToImageData(
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
+      const p = idx * 4;
+      if (data[p + 3] === 0) continue;
       const m = maskAlpha ? maskAlpha[idx] / 255 : 1;
       if (m <= 0) continue;
 
-      const nx = (x + 0.5) / width;
-      const dx = nx - ox;
-      const dist = Math.hypot(dx, dy) / spread;
-      const lightWeight = Math.pow(Math.max(0, 1 - Math.min(1, dist)), falloffPow) * m;
+      let falloffWeight = falloffWeights ? falloffWeights[idx] : -1;
+      if (falloffWeight === -1) {
+        const dist = Math.hypot(xOffsets[x], dy) / spread;
+        falloffWeight = Math.pow(Math.max(0, 1 - Math.min(1, dist)), falloffPow);
+        if (falloffWeights) falloffWeights[idx] = falloffWeight;
+      }
+      const lightWeight = falloffWeight * m;
       if (lightWeight <= 0.001) continue;
-
-      const p = idx * 4;
-      if (data[p + 3] === 0) continue;
 
       const boost = intensity * lightWeight;
       const gain = 1 + boost * 0.85;
       const lift = boost * 36;
 
       data[p] = clamp255(data[p] * gain + lift + warmShift * lightWeight);
-      data[p + 1] = clamp255(data[p + 1] * gain + lift + warmShift * 0.25 * lightWeight);
-      data[p + 2] = clamp255(data[p + 2] * gain + lift - warmShift * 0.7 * lightWeight);
+      data[p + 1] = clamp255(data[p + 1] * gain + lift + greenShift * lightWeight);
+      data[p + 2] = clamp255(data[p + 2] * gain + lift - blueShift * lightWeight);
     }
   }
 }

@@ -3,7 +3,7 @@ import { parseConversationalCommand } from './intentParser';
 import { planConversationalOperations, replaceRelightMask } from './operationPlanner';
 import { applyConversationalEditToImageData, applyDirectionalLightToImageData } from './parametricEffects';
 import { combineRegionMasks, createSpatialMask } from './regionResolver';
-import { AiEditOperation } from './types';
+import { AiEditOperation, DirectionalLightParams } from './types';
 
 function makeImageData(w: number, h: number, r = 100, g = 100, b = 100): ImageData {
   const data = new Uint8ClampedArray(w * h * 4);
@@ -285,5 +285,23 @@ describe('Phase 4: Region Resolver & Parametric Effects', () => {
     const topLeftR = img.data[0];
     const bottomRightR = img.data[(19 * 20 + 19) * 4];
     expect(topLeftR).toBeGreaterThan(bottomRightR);
+  });
+
+  it('reuses directional falloff across mask and intensity changes and refreshes it for new geometry', () => {
+    const light: DirectionalLightParams = {
+      direction: 'top_left', intensity: 0.6, softness: 0.8, warmth: 20, falloff: 1,
+    };
+    const render = (lighting: DirectionalLightParams, mask?: Uint8Array, scale = 1) => {
+      const img = makeImageData(3, 2);
+      applyDirectionalLightToImageData(img, lighting, mask, scale);
+      return img.data;
+    };
+    const full = render(light, undefined, 1.3);
+    const moved = { ...light, direction: 'bottom_right' as const, softness: 0.4, falloff: 1.5 };
+    const movedOutput = render(moved);
+    const mask = new Uint8Array([0, 255, 64, 255, 0, 128]);
+    render(light, mask, 0.7);
+    expect(render(light, undefined, 1.3)).toEqual(full);
+    expect(render(moved)).toEqual(movedOutput);
   });
 });
