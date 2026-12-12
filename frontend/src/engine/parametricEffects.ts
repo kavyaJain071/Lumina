@@ -33,6 +33,13 @@ export function scaleAdjustments(
   return adj;
 }
 
+/** Adds light to one channel, easing into white instead of clipping. */
+function lit(value: number, gain: number, lift: number): number {
+  const out = value * gain + lift;
+  if (out <= 200 || out <= value) return clamp255(out);
+  return clamp255(200 + 55 * (1 - Math.exp(-(out - 200) / 55)));
+}
+
 function getLightOrigin(direction: LightDirection): [number, number] {
   switch (direction) {
     case 'top_left':
@@ -118,17 +125,37 @@ export function applyDirectionalLightToImageData(
 
       const boost = intensity * lightWeight;
       const gain = 1 + boost * 0.85;
-      const lift = boost * 36;
+      const lift = boost * 12;
+      // Light tints what it falls on, so warmth scales with the pixel: black stays black.
+      const tint = lightWeight / 128;
 
-      data[p] = clamp255(data[p] * gain + lift + warmShift * lightWeight);
-      data[p + 1] = clamp255(data[p + 1] * gain + lift + greenShift * lightWeight);
-      data[p + 2] = clamp255(data[p + 2] * gain + lift - blueShift * lightWeight);
+      data[p] = lit(data[p], gain + warmShift * tint, lift);
+      data[p + 1] = lit(data[p + 1], gain + greenShift * tint, lift);
+      data[p + 2] = lit(data[p + 2], gain - blueShift * tint, lift);
+    }
+  }
+}
+
+/** Box blur of one plane along rows or columns. */
+function boxPass(source: Float32Array, out: Float32Array, width: number, height: number, r: number, rows: boolean) {
+  const lines = rows ? height : width;
+  const length = rows ? width : height;
+  const step = rows ? 1 : width;
+  for (let line = 0; line < lines; line++) {
+    const start = rows ? line * width : line;
+    let sum = 0;
+    for (let k = -r; k <= r; k++) sum += source[start + Math.max(0, Math.min(length - 1, k)) * step];
+    for (let i = 0; i < length; i++) {
+      out[start + i * step] = sum;
+      sum +=
+        source[start + Math.min(length - 1, i + r + 1) * step] - source[start + Math.max(0, i - r) * step];
     }
   }
 }
 
 /**
- * Separable box blur blended non-destructively through `maskAlpha`.
+ * Blur limited to the masked area. Pixels outside the mask are left out of the
+ * average as well, so a blurred background gets no halo from the subject's colors.
  */
 export function applyMaskedBlurToImageData(
   imageData: ImageData,
@@ -137,74 +164,28 @@ export function applyMaskedBlurToImageData(
 ): void {
   const r = Math.min(25, Math.max(1, Math.round(radius)));
   const { width, height, data } = imageData;
-  const temp = new Uint8ClampedArray(data.length);
-  const blurred = new Uint8ClampedArray(data.length);
-  const win = 2 * r + 1;
+  const size = width * height;
+  const plane = new Float32Array(size);
+  const half = new Float32Array(size);
+  const blur = (into: Float32Array) => {
+    boxPass(plane, half, width, height, r, true);
+    boxPass(half, into, width, height, r, false);
+  };
 
-  // Horizontal pass
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    let sr = 0;
-    let sg = 0;
-    let sb = 0;
-    for (let kx = -r; kx <= r; kx++) {
-      const sx = Math.max(0, Math.min(width - 1, kx));
-      const p = (row + sx) * 4;
-      sr += data[p];
-      sg += data[p + 1];
-      sb += data[p + 2];
+  for (let px = 0; px < size; px++) plane[px] = maskAlpha ? maskAlpha[px] / 255 : 1;
+  const weight = new Float32Array(size);
+  blur(weight);
+
+  const sum = new Float32Array(size);
+  for (let c = 0; c < 3; c++) {
+    for (let px = 0; px < size; px++) plane[px] = data[px * 4 + c] * (maskAlpha ? maskAlpha[px] / 255 : 1);
+    blur(sum);
+    for (let px = 0; px < size; px++) {
+      const m = maskAlpha ? maskAlpha[px] / 255 : 1;
+      if (m <= 0 || weight[px] <= 0) continue;
+      const i = px * 4 + c;
+      data[i] = Math.round(data[i] + (sum[px] / weight[px] - data[i]) * m);
     }
-    for (let x = 0; x < width; x++) {
-      const p = (row + x) * 4;
-      temp[p] = Math.round(sr / win);
-      temp[p + 1] = Math.round(sg / win);
-      temp[p + 2] = Math.round(sb / win);
-      temp[p + 3] = data[p + 3];
-
-      const remX = Math.max(0, x - r);
-      const addX = Math.min(width - 1, x + r + 1);
-      const rp = (row + remX) * 4;
-      const ap = (row + addX) * 4;
-      sr += data[ap] - data[rp];
-      sg += data[ap + 1] - data[rp + 1];
-      sb += data[ap + 2] - data[rp + 2];
-    }
-  }
-
-  // Vertical pass
-  for (let x = 0; x < width; x++) {
-    let sr = 0;
-    let sg = 0;
-    let sb = 0;
-    for (let ky = -r; ky <= r; ky++) {
-      const sy = Math.max(0, Math.min(height - 1, ky));
-      const p = (sy * width + x) * 4;
-      sr += temp[p];
-      sg += temp[p + 1];
-      sb += temp[p + 2];
-    }
-    for (let y = 0; y < height; y++) {
-      const p = (y * width + x) * 4;
-      blurred[p] = Math.round(sr / win);
-      blurred[p + 1] = Math.round(sg / win);
-      blurred[p + 2] = Math.round(sb / win);
-
-      const remY = Math.max(0, y - r);
-      const addY = Math.min(height - 1, y + r + 1);
-      const rp = (remY * width + x) * 4;
-      const ap = (addY * width + x) * 4;
-      sr += temp[ap] - temp[rp];
-      sg += temp[ap + 1] - temp[rp + 1];
-      sb += temp[ap + 2] - temp[rp + 2];
-    }
-  }
-
-  for (let i = 0, px = 0; i < data.length; i += 4, px++) {
-    const w = maskAlpha ? maskAlpha[px] / 255 : 1;
-    if (w <= 0) continue;
-    data[i] = Math.round(data[i] + (blurred[i] - data[i]) * w);
-    data[i + 1] = Math.round(data[i + 1] + (blurred[i + 1] - data[i + 1]) * w);
-    data[i + 2] = Math.round(data[i + 2] + (blurred[i + 2] - data[i + 2]) * w);
   }
 }
 
