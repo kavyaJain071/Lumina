@@ -31,6 +31,10 @@ npm run dev
 docker compose up --build
 ```
 
+### Verify command accuracy
+
+Run `npm run bench:commands` from `frontend` after installing dependencies. It scores the rule planner on the original 30-command set and a PRD §11.1 set with five ambiguous and five invalid commands. Both sets share the 20 Appendix A commands. The command exits with an error if either score falls below 90%. Browser workflows and the optional SLM have separate acceptance checks.
+
 ### Verify cloud vision
 
 Set `GEMINI_API_KEY` and `GEMINI_VISION_MODEL` in the AI service environment. Use a model available to the test account and set `LUMINA_AI_MODE=free_cloud`. Start Uvicorn from `ai-service` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the project's Python environment.
@@ -61,6 +65,12 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Use the same `HF_HOME` for download and serving if you set a custom cache. In the editor, select a region with **Smart Remove**, choose **Quality (HQ Diffusion)**, and apply the removal. The Edit Card shows the engine that ran. If CUDA or the cached weights are unavailable, or if SDXL hits its inference deadline or runs out of GPU memory, the card reports LaMa and the fallback reason. See the [model license register](LICENSES.md).
+
+### Record Smart Remove and Relight benchmarks
+
+From `backend`, set `$env:LUMINA_BENCHMARK_LOG = 'storage/smart-remove.jsonl'` in PowerShell before running `npm run dev`. With all services running, perform Smart Remove in the editor. Each successful inpainting response appends a JSON line to the specified local file. Use `Get-Content storage/smart-remove.jsonl -Tail 1 | ConvertFrom-Json` to inspect the latest result. The requested mode and actual route appear alongside model metadata, fallback reason, inference-service and gateway timing, patch dimensions, and available compute measurements. The patch dimensions describe the returned patch. Internal inference dimensions, energy and peak VRAM are `null` when the inference service has no measurement. The log contains only benchmark metadata and is disabled unless the path is set.
+
+The same file receives a `relight` record when you apply a rendered conversational preview or confirm a rendered mask refinement. `processingTimeMs` measures the browser reading, adjusting and writing the pixels for that operation at `renderResolution`. `executionType` indicates whether the edit used AI-assisted masking. Energy and peak VRAM are `null` for this browser path.
 
 ## Project files and demo sessions
 

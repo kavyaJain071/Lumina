@@ -61,7 +61,7 @@ function detectTargetHint(clause: string): string | undefined {
  * backed by EDITOR_CAPABILITY_REGISTRY, leaving pure lighting/color clauses for
  * the parametric adjustment planner.
  */
-export function planAiEditorActions(rawCommand: string, doc: DocumentTab): AiEditorActionPlan {
+export function planAiEditorActions(rawCommand: string, doc: Pick<DocumentTab, 'width' | 'height'>): AiEditorActionPlan {
   const trimmed = rawCommand.trim();
   const clauses = trimmed
     .split(/(?:,|;|\band\b|\bthen\b)+/i)
@@ -269,15 +269,16 @@ export function planAiEditorActions(rawCommand: string, doc: DocumentTab): AiEdi
     }
 
     // 10. Resize / Scale / Move Layer ("make it smaller", "half its current size", "move to the right", "higher")
+    const transformText = t.replace(/\b(?:left|right|top|bottom|upper|lower)\s+half\b/g, '');
     if (
-      /\b(smaller|larger|bigger|half|double|scale|resize|move|higher|lower|up|down|left|right)\b/.test(t) &&
+      /\b(smaller|larger|bigger|half|double|scale|resize|move|higher|lower)\b/.test(transformText) &&
       !/\b(brighter|darker|warmer|cooler|sky|sunlight|exposure|contrast|saturation|vibrance|warm|cool)\b/.test(t)
     ) {
       const params: Record<string, unknown> = { maintainAspectRatio: true };
       const pctMatch = t.match(/\b(\d{1,3})\s*%\b/);
       if (pctMatch) {
         params.scale = Math.max(0.1, Math.min(4, Number(pctMatch[1]) / 100));
-      } else if (/\bhalf\b/.test(t)) {
+      } else if (/\bhalf\b/.test(transformText)) {
         params.scale = 0.5;
       } else if (/\bdouble\b/.test(t)) {
         params.scale = 2.0;
@@ -288,7 +289,7 @@ export function planAiEditorActions(rawCommand: string, doc: DocumentTab): AiEdi
       }
 
       const step = Math.round(Math.max(24, Math.min(120, doc.width * 0.12)));
-      if (/\bmove\b/.test(t) || /\b(higher|lower)\b/.test(t)) {
+      if (/\b(move|higher|lower)\b/.test(transformText)) {
         if (/\bright\b/.test(t)) params.dx = step;
         if (/\bleft\b/.test(t)) params.dx = -step;
         if (/\b(up|higher)\b/.test(t)) params.dy = -step;

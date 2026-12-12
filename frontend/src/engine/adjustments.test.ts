@@ -41,4 +41,26 @@ describe('BasicAdjustments Engine', () => {
     expect(img.data[0]).toBeGreaterThan(100);
     expect(img.data[4]).toBe(100);
   });
+
+  it('preserves the color pipeline output with soft masking and non-opaque pixels', () => {
+    const img = {
+      width: 6,
+      height: 1,
+      data: new Uint8ClampedArray([
+        33, 95, 177, 255, 7, 200, 120, 128, 180, 42, 75, 0,
+        115, 115, 115, 255, 245, 210, 195, 255, 0, 255, 140, 255,
+      ]),
+      colorSpace: 'srgb',
+    } as ImageData;
+    applyBasicAdjustmentsToImageData(img, {
+      ...DEFAULT_ADJUSTMENTS,
+      exposure: 0.6, brightness: 5, contrast: -13, temperature: 23, tint: -8,
+      highlights: 17, shadows: -9, levelsBlack: 12, levelsMid: 1.12, levelsWhite: 232, gamma: 0.93,
+      hue: 24, saturation: 15, vibrance: 21,
+    }, new Uint8Array([255, 128, 255, 255, 64, 0]));
+    expect(Array.from(img.data)).toEqual([
+      66, 80, 243, 255, 18, 210, 184, 128, 180, 42, 75, 0,
+      201, 192, 167, 255, 243, 217, 205, 255, 0, 255, 140, 255,
+    ]);
+  });
 });

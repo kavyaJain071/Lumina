@@ -11,7 +11,7 @@ import {
   renderSelectionOverlay,
 } from '../engine/selection';
 import { segmentWithSam } from '../engine/smartRemove';
-import { BrushSettings, DocumentTab, Layer, Point, SelectionMode, ToolId } from '../engine/types';
+import { AiEditOperation, BrushSettings, DocumentTab, Layer, Point, SelectionMode, ToolId } from '../engine/types';
 import {
   clientToImagePoint,
   isEditableElement,
@@ -50,6 +50,8 @@ interface CanvasViewportProps {
   maintainAspectRatio?: boolean;
   onCreateTextAt?: (pt: Point) => void;
   onEditTextLayer?: (layer: Layer) => void;
+  measuredRelightOpId?: string;
+  onRelightMeasured?: (op: AiEditOperation, processingTimeMs: number) => void;
 }
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
@@ -77,6 +79,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   maintainAspectRatio = true,
   onCreateTextAt,
   onEditTextLayer,
+  measuredRelightOpId,
+  onRelightMeasured,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mainCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -186,7 +190,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     main.width = doc.width;
     main.height = doc.height;
     const ctx = main.getContext('2d')!;
-    compositeDocument(doc, ctx);
+    compositeDocument(doc, ctx, {
+      relightMeasurement: measuredRelightOpId && onRelightMeasured
+        ? { operationId: measuredRelightOpId, onMeasured: onRelightMeasured }
+        : undefined,
+    });
 
     if (doc.beforeAfter && beforeCanvasRef.current) {
       beforeCanvasRef.current.width = doc.width;
@@ -195,7 +203,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       compositeDocument(doc, bctx, { skipAdjustments: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.layers, doc.aiOperations, doc.width, doc.height, doc.beforeAfter]);
+  }, [doc.layers, doc.aiOperations, doc.width, doc.height, doc.beforeAfter, measuredRelightOpId, onRelightMeasured]);
 
   // Animate marching ants & overlay previews (grid, mask rubylith, selection, lasso, crop)
   useEffect(() => {

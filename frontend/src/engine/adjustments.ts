@@ -23,7 +23,9 @@ function clamp255(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
-function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+type ColorComponents = [number, number, number];
+
+function rgbToHsl(r: number, g: number, b: number, color: ColorComponents): void {
   r /= 255;
   g /= 255;
   b /= 255;
@@ -49,7 +51,9 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
     }
     h /= 6;
   }
-  return [h, s, l];
+  color[0] = h;
+  color[1] = s;
+  color[2] = l;
 }
 
 function hue2rgb(p: number, q: number, t: number): number {
@@ -61,18 +65,19 @@ function hue2rgb(p: number, q: number, t: number): number {
   return p;
 }
 
-function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+function hslToRgb(h: number, s: number, l: number, color: ColorComponents): void {
   if (s === 0) {
     const v = Math.round(l * 255);
-    return [v, v, v];
+    color[0] = v;
+    color[1] = v;
+    color[2] = v;
+    return;
   }
   const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
   const p = 2 * l - q;
-  return [
-    Math.round(hue2rgb(p, q, h + 1 / 3) * 255),
-    Math.round(hue2rgb(p, q, h) * 255),
-    Math.round(hue2rgb(p, q, h - 1 / 3) * 255),
-  ];
+  color[0] = Math.round(hue2rgb(p, q, h + 1 / 3) * 255);
+  color[1] = Math.round(hue2rgb(p, q, h) * 255);
+  color[2] = Math.round(hue2rgb(p, q, h - 1 / 3) * 255);
 }
 
 /**
@@ -106,6 +111,13 @@ export function applyBasicAdjustmentsToImageData(
   const vibFactor = adj.vibrance / 100;
   const hlFactor = adj.highlights / 100;
   const shFactor = adj.shadows / 100;
+  const hasExposure = adj.exposure !== 0;
+  const hasTemperatureOrTint = adj.temperature !== 0 || adj.tint !== 0;
+  const hasLevels = blackPt > 0 || whitePt < 255 || Math.abs(adj.levelsMid - 1) > 0.001;
+  const hasBrightness = adj.brightness !== 0;
+  const hasContrast = adj.contrast !== 0;
+  const hasGamma = Math.abs(adj.gamma - 1) > 0.001;
+  const color: ColorComponents | null = hueShift !== 0 || satFactor !== 0 || vibFactor !== 0 ? [0, 0, 0] : null;
 
   for (let i = 0, px = 0; i < len; i += 4, px++) {
     const a = data[i + 3];
@@ -123,21 +135,21 @@ export function applyBasicAdjustmentsToImageData(
     let b = origB;
 
     // 1. Exposure
-    if (adj.exposure !== 0) {
+    if (hasExposure) {
       r *= exposureMul;
       g *= exposureMul;
       b *= exposureMul;
     }
 
     // 2. Temperature & Tint
-    if (adj.temperature !== 0 || adj.tint !== 0) {
+    if (hasTemperatureOrTint) {
       r += tempShift;
       b -= tempShift;
       g += tintShift;
     }
 
     // 3. Levels (black/mid/white)
-    if (blackPt > 0 || whitePt < 255 || Math.abs(adj.levelsMid - 1) > 0.001) {
+    if (hasLevels) {
       r = Math.pow(clamp255(((r - blackPt) / levelsSpan) * 255) / 255, invLevelsMid) * 255;
       g = Math.pow(clamp255(((g - blackPt) / levelsSpan) * 255) / 255, invLevelsMid) * 255;
       b = Math.pow(clamp255(((b - blackPt) / levelsSpan) * 255) / 255, invLevelsMid) * 255;
@@ -163,19 +175,19 @@ export function applyBasicAdjustmentsToImageData(
     }
 
     // 5. Brightness & Contrast
-    if (adj.brightness !== 0) {
+    if (hasBrightness) {
       r += brightnessOffset;
       g += brightnessOffset;
       b += brightnessOffset;
     }
-    if (adj.contrast !== 0) {
+    if (hasContrast) {
       r = contrastFactor * (r - 128) + 128;
       g = contrastFactor * (g - 128) + 128;
       b = contrastFactor * (b - 128) + 128;
     }
 
     // 6. Gamma
-    if (Math.abs(adj.gamma - 1) > 0.001) {
+    if (hasGamma) {
       r = Math.pow(clamp255(r) / 255, invGamma) * 255;
       g = Math.pow(clamp255(g) / 255, invGamma) * 255;
       b = Math.pow(clamp255(b) / 255, invGamma) * 255;
@@ -186,8 +198,11 @@ export function applyBasicAdjustmentsToImageData(
     b = clamp255(b);
 
     // 7. Hue, Saturation, Vibrance
-    if (hueShift !== 0 || satFactor !== 0 || vibFactor !== 0) {
-      let [h, s, l] = rgbToHsl(r, g, b);
+    if (color) {
+      rgbToHsl(r, g, b, color);
+      let h = color[0];
+      let s = color[1];
+      const l = color[2];
       if (hueShift !== 0) {
         h = (h + hueShift + 1) % 1;
       }
@@ -198,7 +213,10 @@ export function applyBasicAdjustmentsToImageData(
         const boost = vibFactor * (1 - s);
         s = Math.max(0, Math.min(1, s + boost * 0.5));
       }
-      [r, g, b] = hslToRgb(h, s, l);
+      hslToRgb(h, s, l, color);
+      r = color[0];
+      g = color[1];
+      b = color[2];
     }
 
     if (maskWeight < 1) {

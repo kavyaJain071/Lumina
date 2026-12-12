@@ -156,13 +156,16 @@ export async function getOrAnalyzeVisualContext(
 export function isVisualQuestion(command: string): boolean {
   const t = command.trim().toLowerCase();
   if (!t) return false;
+  const request = t.match(/^(?:(?:hey|uh|um|please)[,\s]+)*(?:(?:can|could|would|will) you\s+(?:please[,\s]+)?)?(\w+)/);
+  const editVerb = /^(add|apply|blur|brighten|change|cool|crop|darken|decrease|delete|draw|edit|erase|fix|generate|improve|increase|lift|make|redo|reduce|remove|replace|resize|rotate|sharpen|transform|turn|undo|warm)$/;
+  if (/^do something\b/.test(t) || (request && editVerb.test(request[1]))) return false;
   if (/^(what|where|who|why|how|is|are|does|do|can you describe|describe|tell me)\b/.test(t)) {
     // Exclude "how do I..." or edit imperatives like "make it..."
     if (!/\b(make|brighten|darken|warm|cool|increase|decrease|reduce|remove|erase|add|blur|sharpen)\b/.test(t) || t.endsWith('?')) {
       return true;
     }
   }
-  return t.endsWith('?') && !/\b(can you|could you)\s+(make|brighten|darken|warm|cool|remove)\b/.test(t);
+  return t.endsWith('?');
 }
 
 export function answerVisualQuestion(question: string, ctx: VisualContext): string {
