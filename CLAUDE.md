@@ -24,7 +24,7 @@ The PRD describes a Next.js/Fastify/`onnxruntime-node` monorepo. The code delibe
 
 ## Commands
 
-There are three independent packages and no root workspace; run commands from each package's directory.
+There are three independent packages and no root workspace; run commands from each package's directory. Where Node or Python is not installed, run them in containers: `docker compose -f docker-compose.dev.yml run --rm --no-deps <frontend|backend|ai-service> ...` (see README).
 
 ```bash
 # frontend/ (Vite on :5173, proxies /api and /uploads to :4000)
@@ -54,17 +54,17 @@ docker compose up --build
 
 No linter is configured. The `test_real_*` and health tests in `ai-service` load real SAM and LaMa weights, downloading them on first run. SDXL tests use mocks.
 
-Only Docker Compose reads the root `.env` (template: `.env.example`). For local runs, export the variables in the shell that starts uvicorn. `SLM_ENABLED` defaults to false in code but true in Compose and `.env.example`. SDXL needs CUDA, `requirements-sdxl.txt` and pre-downloaded weights (`local_files_only=True`); the download commands are in the README.
+Only Docker Compose reads the root `.env` (template: `.env.example`). For local runs, export the variables in the shell that starts uvicorn. `SLM_ENABLED` defaults to false in code but true in Compose and `.env.example`. `GPU_SERVICE_URL`/`GPU_SERVICE_TOKEN` send SDXL jobs to `app/gpu_worker.py` (`gpu/lumina_gpu.ipynb`). SDXL needs CUDA, `requirements-sdxl.txt` and pre-downloaded weights (`local_files_only=True`); the download commands are in the README.
 
 ## Architecture
 
 ```
 frontend (all editing state, masks, compositing)
    -> backend (session project storage + proxy for /api/ai/*)
-      -> ai-service (SAM, LaMa, SDXL, SLM, vision; cloud provider routing)
+      -> ai-service (Grounding DINO, SAM, LaMa, SDXL, SLM, vision; cloud provider routing)
 ```
 
-**The frontend is the editor.** `frontend/src/engine/` holds the logic as plain functions over a `DocumentTab` (`types.ts`); `App.tsx` owns the React state and orchestrates every workflow. The backend never edits images. `backend/src/inpaintEngine.ts` is a legacy fallback for raw-RGBA payloads that the UI does not use.
+**The frontend is the editor.** `frontend/src/engine/` holds the logic as plain functions over a `DocumentTab` (`types.ts`); `App.tsx` owns the React state. The default screen is the photo plus chat (`components/chat/`); Pro tools show the layer editor. The backend never edits images. `backend/src/inpaintEngine.ts` is a legacy fallback for raw-RGBA payloads that the UI does not use.
 
 ### AI edits are operations, not pixels
 
@@ -79,26 +79,24 @@ When adding a field to `AiEditOperation` or `Layer`, also update the clone funct
 
 ### Conversational command flow
 
-The `onSubmitCommand` handler in `App.tsx` runs these stages in order:
+`hooks/useConversation.ts` holds chat state and applies results; `engine/conversation.ts` decides, with no UI state, and is what `conversationFlow.test.ts` exercises. `runCommand` runs these stages:
 
 1. Visual questions are answered from `visualContext.ts` without editing.
-2. `aiActionPlanner.ts` handles editor actions (layers, text, transforms, crop) and returns leftover adjustment clauses.
-3. `operationPlanner.ts` (using `intentParser.ts`) builds a rule-based plan: operations, refinement of the last card, undo/redo, or a clarification.
-4. Only if the rules understood nothing (`plan.allowSlmFallback`) and the SLM is enabled, `slmClient.ts` asks `/parse-intent` for a plan. It must never replace a rule plan or a policy refusal.
-5. `regionResolver.ts` turns each `RegionSpec` into a full-document `Uint8Array` mask (0-255).
-6. Removals hand off to the Smart Remove panel so the user can confirm the mask. Adjustments become a preview the user must accept.
+2. `aiActionPlanner.ts` handles editor actions (layers, text, transforms, crop) and returns leftover adjustment clauses. Photo wording such as "brighten the center" must not reach it.
+3. `operationPlanner.ts` (with `wording.ts`, `intentParser.ts`, `objectWords.ts`, `generativeRules.ts`) builds a rule plan: operations, refinement of the last card, undo/redo, refusal or clarification.
+4. The SLM (`slmClient.ts` to `/parse-intent`) reads only what the rules could not (`allowSlmFallback` or `unparsed` clauses). It must never replace a rule plan or a refusal.
+5. `regionResolver.ts` turns each `RegionSpec` into a full-document `Uint8Array` mask (0-255), finding names through `locate.ts` (`/locate`: Grounding DINO boxes, SAM masks). Several equal matches ask "Which one?"; nothing found changes nothing. Never substitute a guessed area (only the sky has an offline approximation).
+6. Tone edits apply at once. Removals and generated content return a highlighted area that the user confirms.
 
-`RegionSpec` is recursive (`combined` with intersect/union/exclude), but the `/parse-intent` schema allows only a region, an optional `spatial` limit and one `exclude`. It cannot express lighting direction or presets. The command benchmark covers only the rule planner. A new region, parameter or operation must be added to the rule parser, `slmClient.ts`, and the allow-lists in `slm_service.py`.
-
-Semantic regions send fixed point prompts to SAM (e.g. the sky is assumed near the top center), then fall back to a color/position heuristic. They are not text-prompted segmentation.
+`RegionSpec` is recursive (`combined` with intersect/union/exclude) and includes `object` queries. For countable things a spatial limit picks an instance; for sky and background it is measured within that region. The command benchmark covers only the rule planner. A new region, parameter or operation must be added to the rule parser, `slmClient.ts`, and the allow-lists in `slm_service.py` (presets are listed in both).
 
 ### Smart Remove
 
-`runSmartRemovePipeline` in `smartRemove.ts` dilates, adds shadows and feathers the mask client-side, then sends `dilation: 0, feather: 0` so the service does not repeat it. `inpainting_service.py` crops around the mask and routes: `quality` uses SDXL + LCM-LoRA (6 steps) and falls back to LaMa with a `fallbackReason`; `fast` and `balanced` both use LaMa. The client sends one request per variant. SDXL variants differ by seed; LaMa ignores seeds, so `variantIndex` widens the area hidden from LaMa while the patch alpha stays the same.
+`runSmartRemovePipeline` in `smartRemove.ts` dilates, adds shadows and feathers the mask client-side, then sends `dilation: 0, feather: 0` so the service does not repeat it. `inpainting_service.py` crops around the mask and routes: `quality`, and `balanced` with a large or textured hole when a GPU exists, use SDXL + LCM-LoRA (6 steps) and fall back to LaMa with a `fallbackReason`; otherwise LaMa, followed by colour and grain matching (`fill_matching.py`). The `replace`, `add` and `restyle` tasks are SDXL only and return 503 without a GPU. The client sends one request per variant. SDXL variants differ by seed; LaMa ignores seeds, so `variantIndex` widens the area hidden from LaMa while the patch alpha stays the same.
 
 ### Provider routing and privacy
 
-`provider_manager.py` decides every cloud call by mode (`local_only`, `free_cloud`, `advanced_cloud`), API key and daily quota. New cloud calls must go through `is_provider_allowed` and `record_usage`. The default is `free_cloud`, which sends the image to Gemini vision when a key is configured; use `local_only` to keep images on the machine. Stability inpainting also requires `advanced_cloud` and explicit per-call approval.
+`provider_manager.py` decides every cloud call by mode (`local_only`, `free_cloud`, `advanced_cloud`), API key and daily quota. New cloud calls must go through `is_provider_allowed` and `record_usage`. The default is `local_only`; `free_cloud` sends the image to Gemini vision when a key is configured. A borrowed GPU (`GPU_SERVICE_URL`) is separate from these modes: the app asks before the first generated edit. Stability inpainting also requires `advanced_cloud` and explicit per-call approval.
 
 ### Sessions
 
