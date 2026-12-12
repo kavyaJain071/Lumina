@@ -83,6 +83,12 @@ The AI service used about 2 GB of memory with Grounding DINO, SAM and LaMa loade
 | Add a coffee mug (1.7% of the photo) | 8 s | 6 s | 5.5 GB | 0.07 Wh | Failed: no mug appeared |
 | Remove a lamp (10% of the photo) | 13 s | 8 s | 5.6 GB | 0.11 Wh | Lamp gone, a plate-like disc left at its base |
 
+The mug failed because SDXL keeps much of what it is handed. For added objects the area is
+now refilled with its surroundings plus noise and enlarged to 1024 px: four tries of four drew a
+cup or glass (not always a mug), at about 11 s and 0.18 Wh each on the GPU. Replacing the sky is
+still weak; at the strength used (0.99) the first of the six steps is skipped. If the model leaves
+an area nearly unchanged, the reply says so instead of "Done".
+
 ## Gemini for unusual wording (optional)
 
 The built-in rules read every request first. Gemini can read what they cannot, without loading a
