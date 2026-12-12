@@ -72,7 +72,16 @@ AMD Ryzen 7 7730U, 16 GB RAM, Docker with 8 GB, sample photos about 1280 × 850.
 
 The AI service used about 2 GB of memory with Grounding DINO, SAM and LaMa loaded.
 
-**Why the language model is off.** On this hardware Qwen2.5-1.5B took over 80 seconds per request (and about 6.7 GB at peak in int8). Qwen2.5-0.5B answered in 7 to 11 seconds but often wrongly, for example darkening a sky the request asked to liven up. Set `SLM_ENABLED=true` to try it on a stronger machine. SDXL has not been measured.
+**Why the language model is off.** On this hardware Qwen2.5-1.5B took over 80 seconds per request (and about 6.7 GB at peak in int8). Qwen2.5-0.5B answered in 7 to 11 seconds but often wrongly, for example darkening a sky the request asked to liven up. Set `SLM_ENABLED=true` to try it on a stronger machine.
+
+**On a borrowed GPU** (Kaggle Tesla T4, SDXL inpainting with LCM-LoRA, 6 steps), one run each on the sample photos:
+
+| Edit | Total | On the GPU | Peak GPU memory | Energy | Result |
+| --- | --- | --- | --- | --- | --- |
+| Replace the sky (first run, loads the model) | 65 s | 59 s | 5.7 GB | 0.29 Wh | Weak: a pale lavender dusk |
+| Watercolor restyle | 14 s | 8 s | 5.7 GB | 0.10 Wh | Works, loses fine detail |
+| Add a coffee mug (1.7% of the photo) | 8 s | 6 s | 5.5 GB | 0.07 Wh | Failed: no mug appeared |
+| Remove a lamp (10% of the photo) | 13 s | 8 s | 5.6 GB | 0.11 Wh | Lamp gone, a plate-like disc left at its base |
 
 ## Gemini for unusual wording (optional)
 
