@@ -8,6 +8,8 @@ const REWRITES: [RegExp, string][] = [
   [/\bbac?kgorund\b|\bbackgroud\b|\bbg\b/gi, 'background'],
   [/\bcolour(s|ful)?\b/gi, 'color$1'],
   [/\blight(?:en)? up\b/gi, 'brighten'],
+  [/\b(?:greener|bluer)\b/gi, 'more saturated'],
+  [/\bclean (?:up|away) (?=(?:the|that|those|these) (?!photo|image|picture|shot))/gi, 'remove '],
   [/\b(?:way )?too bright\b/gi, 'darker'],
   [/\btoo (?:warm|orange|yellow)\b/gi, 'cooler'],
   [/\btoo blue\b/gi, 'warmer'],

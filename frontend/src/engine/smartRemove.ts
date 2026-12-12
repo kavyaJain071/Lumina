@@ -566,13 +566,18 @@ interface InpaintRun {
   elapsedMs: number;
 }
 
+/** 'yes' once the person agrees, for this browser tab, to use the borrowed GPU. */
+export const GPU_CONSENT_KEY = 'lumina-gpu-consent';
+
 async function requestInpaint(body: object, signal?: AbortSignal): Promise<InpaintRun> {
+  const allowRemoteGpu =
+    typeof sessionStorage !== 'undefined' && sessionStorage.getItem(GPU_CONSENT_KEY) === 'yes';
   const t0 = performance.now();
   const res = await fetch('/api/ai/inpaint', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, allowRemoteGpu }),
   });
 
   if (!res.ok) {

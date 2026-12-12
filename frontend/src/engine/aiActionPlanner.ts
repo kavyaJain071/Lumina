@@ -245,9 +245,9 @@ export function planAiEditorActions(rawCommand: string, doc: Pick<DocumentTab, '
     // 9. Align / Center Layer ("center the logo", "align to bottom-right")
     // "Center" alone usually names a place in the photo; it moves a layer only as a command.
     const alignRequest =
-      /\b(align|corner)\b/.test(t) ||
-      /^(?:please\s+)?(?:cent(?:er|re)|(?:move|put|place)\b.*\bcent(?:er|re))\b/.test(t) ||
-      (LAYER_NOUN.test(t) && /\bcent(?:er|re)d\b/.test(t));
+      /\balign\b/.test(t) ||
+      /^(?:please\s+)?(?:cent(?:er|re)|(?:move|put|place|snap)\b.*\b(?:cent(?:er|re)|corner))\b/.test(t) ||
+      (LAYER_NOUN.test(t) && /\b(?:cent(?:er|re)d|corner)\b/.test(t));
     if (alignRequest && !/\bbackground\b/.test(t)) {
       let horizontal: 'left' | 'center' | 'right' | undefined;
       let vertical: 'top' | 'center' | 'bottom' | undefined;

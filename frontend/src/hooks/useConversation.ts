@@ -5,6 +5,7 @@ import { confirmPending, ConversationContext, executePlan, PendingAction, runCom
 import { pushHistory } from '../engine/history';
 import { ConversationalOperationPlan } from '../engine/operationPlanner';
 import { scaleIntensity } from '../engine/refine';
+import { GPU_CONSENT_KEY } from '../engine/smartRemove';
 import { combineSelections } from '../engine/selection';
 import { AiEditOperation, DocumentTab, InpaintMode, Layer } from '../engine/types';
 import { getOrAnalyzeVisualContext } from '../engine/visualContext';
@@ -25,13 +26,13 @@ interface Options {
   setTabs: Dispatch<SetStateAction<DocumentTab[]>>;
   inpaintMode: InpaintMode;
   useLanguageModel: boolean;
+  /** A borrowed GPU is configured, so edits may leave this computer. */
+  remoteGpu: boolean;
   onUndo: () => void;
   onRedo: () => void;
   /** Called when the person has to check or paint an area. */
   onAskForArea: () => void;
 }
-
-const GPU_CONSENT_KEY = 'lumina-gpu-consent';
 
 function editableLayer(doc: DocumentTab): Layer | undefined {
   const active = doc.layers.find((l) => l.id === doc.activeLayerId);
@@ -41,7 +42,7 @@ function editableLayer(doc: DocumentTab): Layer | undefined {
 const newId = () => crypto.randomUUID();
 
 export function useConversation(options: Options) {
-  const { doc, setTabs, inpaintMode, useLanguageModel, onUndo, onRedo, onAskForArea } = options;
+  const { doc, setTabs, inpaintMode, useLanguageModel, remoteGpu, onUndo, onRedo, onAskForArea } = options;
   const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({});
   const [stage, setStage] = useState<string | null>(null);
   const [pending, setPending] = useState<{ docId: string; action: PendingAction } | null>(null);
@@ -194,17 +195,22 @@ export function useConversation(options: Options) {
 
   const confirm = useCallback(() => {
     if (!doc || !pendingAction) return;
-    if (pendingAction.type === 'generate' && !sessionStorage.getItem(GPU_CONSENT_KEY)) {
-      const agreed = window.confirm(
-        'Generated edits send this part of your photo to the GPU service you configured (for example Kaggle or Colab). Continue?'
-      );
-      if (!agreed) return;
-      sessionStorage.setItem(GPU_CONSENT_KEY, 'yes');
+    const generating = pendingAction.type === 'generate';
+    if (remoteGpu && sessionStorage.getItem(GPU_CONSENT_KEY) !== 'yes') {
+      // A removal can be done here, so "no" is remembered; new content asks again.
+      if (generating || sessionStorage.getItem(GPU_CONSENT_KEY) === null) {
+        const agreed = window.confirm(
+          'Send the part of the photo being edited to the GPU service you configured (for example Kaggle or Colab)?' +
+            (generating ? '' : ' If you cancel, the removal runs on this computer.')
+        );
+        sessionStorage.setItem(GPU_CONSENT_KEY, agreed ? 'yes' : 'no');
+        if (!agreed && generating) return;
+      }
     }
     const action = pendingAction;
     setPending(null);
     void run(action.command, (context) => confirmPending(action, context));
-  }, [doc, pendingAction, run]);
+  }, [doc, pendingAction, remoteGpu, run]);
 
   const cancelPending = useCallback(() => {
     if (!doc) return;

@@ -321,6 +321,7 @@ export default function App() {
     setTabs,
     inpaintMode,
     useLanguageModel: slmStatus?.enabled ?? false,
+    remoteGpu: providerStatus?.remoteGpu ?? false,
     onUndo: handleUndo,
     onRedo: handleRedo,
     onAskForArea: useCallback(() => {
