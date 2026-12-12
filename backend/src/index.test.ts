@@ -207,10 +207,48 @@ describe('Lumina Backend API', () => {
 
       vi.stubEnv('LUMINA_BENCHMARK_LOG', directory);
       await request(createApp()).post('/api/ai/inpaint').send(payload).expect(200, lama);
-      expect(warn).toHaveBeenCalledWith('Could not write Smart Remove benchmark log.');
+      expect(warn).toHaveBeenCalledWith('Could not write benchmark log.');
     } finally {
       warn.mockRestore();
       vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await rm(logPath, { force: true });
+      await rmdir(directory);
+    }
+  });
+
+  it('writes opt-in Relight timings to the local benchmark log', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'lumina-benchmark-'));
+    const logPath = join(directory, 'relight.jsonl');
+    const sample = {
+      action: 'apply', executionType: 'ai-assisted', processingTimeMs: 12.34,
+      resolution: { width: 1000, height: 660 }, prompt: 'example private command',
+    };
+    try {
+      vi.stubEnv('LUMINA_BENCHMARK_LOG', undefined);
+      const disabled = request(createApp());
+      await disabled.get('/api/benchmarks/status').expect(200, { enabled: false });
+      await disabled.post('/api/benchmarks/relight').send(sample).expect(404);
+
+      vi.stubEnv('LUMINA_BENCHMARK_LOG', logPath);
+      const client = request(createApp());
+      await client.get('/api/benchmarks/status').expect(200, { enabled: true });
+      await client.post('/api/benchmarks/relight').set('Sec-Fetch-Site', 'cross-site').send(sample).expect(403);
+      await client.post('/api/benchmarks/relight').send({ ...sample, processingTimeMs: -1 }).expect(400);
+      await client.post('/api/benchmarks/relight').send({ ...sample, resolution: { width: 0, height: 10 } }).expect(400);
+      await client.post('/api/benchmarks/relight').send(sample).expect(204);
+      await client.post('/api/benchmarks/relight').send({ ...sample, action: 'refine-mask' }).expect(204);
+
+      const log = await readFile(logPath, 'utf8');
+      const [applied, refined, ...extra] = log.trimEnd().split('\n').map((line) => JSON.parse(line));
+      expect(applied).toEqual({
+        recordedAt: expect.any(String), workflow: 'relight', route: 'parametric', source: 'browser', device: 'cpu',
+        action: 'apply', executionType: 'ai-assisted', processingTimeMs: 12.34,
+        renderResolution: { width: 1000, height: 660 }, peakVramMb: null, energyWh: null,
+      });
+      expect(refined).toEqual({ ...applied, action: 'refine-mask', recordedAt: expect.any(String) });
+      expect(extra).toEqual([]);
+    } finally {
       vi.unstubAllEnvs();
       await rm(logPath, { force: true });
       await rmdir(directory);

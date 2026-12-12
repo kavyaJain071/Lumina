@@ -17,6 +17,17 @@ function resolution(value: unknown): { width: number; height: number } | null {
   return { width, height };
 }
 
+async function appendBenchmark(path: string, record: Record<string, unknown>): Promise<boolean> {
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await appendFile(path, `${JSON.stringify(record)}\n`, 'utf8');
+    return true;
+  } catch {
+    console.warn('Could not write benchmark log.');
+    return false;
+  }
+}
+
 export async function logSmartRemoveBenchmark(
   path: string,
   requestedMode: unknown,
@@ -49,10 +60,30 @@ export async function logSmartRemoveBenchmark(
     footprintEstimate: label(result.aiFootprintEstimate),
   };
 
-  try {
-    await mkdir(dirname(path), { recursive: true });
-    await appendFile(path, `${JSON.stringify(record)}\n`, 'utf8');
-  } catch {
-    console.warn('Could not write Smart Remove benchmark log.');
-  }
+  await appendBenchmark(path, record);
+}
+
+export async function logRelightBenchmark(path: string, data: unknown): Promise<204 | 400 | 503> {
+  if (!data || typeof data !== 'object') return 400;
+  const input = data as Record<string, unknown>;
+  const renderResolution = resolution(input.resolution);
+  const processingTimeMs = measurement(input.processingTimeMs);
+  const { action, executionType } = input;
+  if (!renderResolution || processingTimeMs === null || (action !== 'apply' && action !== 'refine-mask') ||
+      (executionType !== 'parametric' && executionType !== 'ai-assisted')) return 400;
+
+  const written = await appendBenchmark(path, {
+    recordedAt: new Date().toISOString(),
+    workflow: 'relight',
+    route: 'parametric',
+    source: 'browser',
+    device: 'cpu',
+    action,
+    executionType,
+    processingTimeMs,
+    renderResolution,
+    peakVramMb: null,
+    energyWh: null,
+  });
+  return written ? 204 : 503;
 }

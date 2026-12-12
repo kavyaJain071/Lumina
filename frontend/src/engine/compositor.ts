@@ -1,7 +1,7 @@
 import { applyBasicAdjustmentsToImageData, hasActiveAdjustments } from './adjustments';
 import { getEffectiveMaskAlpha } from './masking';
 import { applyConversationalEditToImageData } from './parametricEffects';
-import { BlendMode, DocumentTab, Layer } from './types';
+import { AiEditOperation, BlendMode, DocumentTab, Layer } from './types';
 
 function blendModeToCompositeOp(mode: BlendMode): GlobalCompositeOperation {
   switch (mode) {
@@ -236,7 +236,10 @@ export function generateLayerThumbnail(layer: Layer): string {
 export function compositeDocument(
   doc: DocumentTab,
   targetCtx: CanvasRenderingContext2D,
-  options: { skipAdjustments?: boolean } = {}
+  options: {
+    skipAdjustments?: boolean;
+    relightMeasurement?: { operationId: string; onMeasured: (op: AiEditOperation, processingTimeMs: number) => void };
+  } = {}
 ): void {
   const { width, height, layers } = doc;
   targetCtx.clearRect(0, 0, width, height);
@@ -301,6 +304,9 @@ export function compositeDocument(
       for (const op of doc.aiOperations) {
         if (!op.enabled || op.targetLayerId !== layer.id) continue;
         if (op.conversational) {
+          const onMeasured = options.relightMeasurement?.operationId === op.id
+            ? options.relightMeasurement.onMeasured : undefined;
+          const startedAt = onMeasured ? performance.now() : 0;
           const subs = op.conversational.subOperations;
           if (subs && subs.length > 0) {
             const img = sctx.getImageData(0, 0, width, height);
@@ -330,6 +336,7 @@ export function compositeDocument(
             );
             sctx.putImageData(img, 0, 0);
           }
+          onMeasured?.(op, performance.now() - startedAt);
           continue;
         }
         const variant = op.variants[op.activeVariantIndex];

@@ -261,6 +261,11 @@ export default function App() {
   const [convAnswer, setConvAnswer] = useState<string | null>(null);
   const [convError, setConvError] = useState<string | null>(null);
   const [convPendingOpId, setConvPendingOpId] = useState<string | null>(null);
+  const [benchmarkEnabled, setBenchmarkEnabled] = useState(false);
+  const relightMeasurementRef = useRef<{ op: AiEditOperation; processingTimeMs: number } | null>(null);
+  const onRelightMeasured = useCallback((op: AiEditOperation, processingTimeMs: number) => {
+    relightMeasurementRef.current = { op, processingTimeMs };
+  }, []);
   const [relightDraft, setRelightDraft] = useState<{
     docId: string;
     opId: string;
@@ -273,12 +278,34 @@ export default function App() {
   useEffect(() => {
     fetchSlmStatus().then(setSlmStatus);
     fetchProvidersStatus().then(setProviderStatus);
+    fetch('/api/benchmarks/status')
+      .then(async (response) => {
+        if (response.ok) setBenchmarkEnabled((await response.json()).enabled === true);
+      })
+      .catch(() => {});
   }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addLayerInputRef = useRef<HTMLInputElement>(null);
 
   const activeDoc = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  const acceptRelightMeasurement = (op: AiEditOperation, action: 'apply' | 'refine-mask'): number | undefined => {
+    const measurement = relightMeasurementRef.current;
+    if (!activeDoc || measurement?.op !== op) return;
+    relightMeasurementRef.current = null;
+    const processingTimeMs = Math.round(measurement.processingTimeMs * 100) / 100;
+    const executionType = op.conversational?.executionType;
+    if (benchmarkEnabled && (executionType === 'parametric' || executionType === 'ai-assisted')) {
+      void fetch('/api/benchmarks/relight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action, executionType, processingTimeMs, resolution: { width: activeDoc.width, height: activeDoc.height },
+        }),
+      }).catch(() => {});
+    }
+    return processingTimeMs;
+  };
   useEffect(() => {
     setRelightDraft(null);
   }, [activeDoc?.id, activeDoc?.width, activeDoc?.height]);
@@ -310,6 +337,10 @@ export default function App() {
       doc: { ...replaceAiOperation(activeDoc, op.id, result), selection },
     };
   }, [activeDoc, relightDraft, convPendingOpId, rightTab, aiSubTab]);
+  const measuredRelightOpId = convPendingOpId ?? (relightPreview?.canApply ? relightPreview.result.id : undefined);
+  useEffect(() => {
+    if (!measuredRelightOpId) relightMeasurementRef.current = null;
+  }, [measuredRelightOpId]);
   useEffect(() => {
     setGuided(null);
     srSegAbortRef.current?.abort();
@@ -1230,6 +1261,8 @@ export default function App() {
         {activeDoc ? (
           <CanvasViewport
             doc={relightPreview?.doc ?? activeDoc}
+            measuredRelightOpId={measuredRelightOpId}
+            onRelightMeasured={onRelightMeasured}
             activeTool={relightPreview && activeTool !== 'hand' && activeTool !== 'zoom' ? 'none' : activeTool}
             editingMask={editingMask}
             brush={brush}
@@ -2128,7 +2161,7 @@ export default function App() {
                             processingMode: 'balanced',
                             parameters: { dilation: 0, feather: 0, includeShadow: false },
                             seed: 0,
-                            processingTimeMs: 1,
+                            processingTimeMs: 0,
                             resolutionProcessed: `${activeDoc.width}×${activeDoc.height}px`,
                             isGenerative: false,
                             aiFootprintEstimate: anyAiMask
@@ -2197,6 +2230,7 @@ export default function App() {
                         if (!convPendingOpId) return;
                         const acceptedId = convPendingOpId;
                         const acceptedOp = activeDoc.aiOperations?.find((o) => o.id === acceptedId);
+                        const processingTimeMs = acceptedOp && acceptRelightMeasurement(acceptedOp, 'apply');
                         setConvPendingOpId(null);
                         setConvStage('Applied');
                         updateActiveDoc(
@@ -2205,7 +2239,11 @@ export default function App() {
                             selection: null,
                             aiOperations: (d.aiOperations ?? []).map((o) =>
                               o.id === acceptedId && o.conversational
-                                ? { ...o, conversational: { ...o.conversational, isPreview: false } }
+                                ? {
+                                    ...o,
+                                    processingTimeMs: processingTimeMs ?? o.processingTimeMs,
+                                    conversational: { ...o.conversational, isPreview: false },
+                                  }
                                 : o
                             ),
                           }),
@@ -2363,10 +2401,14 @@ export default function App() {
                       onCancelRefinement={() => setRelightDraft(null)}
                       onApplyRefinement={() => {
                         if (!relightPreview?.canApply) return;
+                        const renderedOp = relightPreview.doc.aiOperations?.find((op) => op.id === relightPreview.source.id);
+                        const processingTimeMs = renderedOp && acceptRelightMeasurement(renderedOp, 'refine-mask');
+                        const result = processingTimeMs === undefined
+                          ? relightPreview.result : { ...relightPreview.result, processingTimeMs };
                         setTabs((current) => current.map((doc) => {
                           if (doc.id !== activeDoc.id || !doc.aiOperations?.includes(relightPreview.source)) return doc;
                           return pushHistory(
-                            replaceAiOperation(doc, relightPreview.source.id, relightPreview.result),
+                            replaceAiOperation(doc, relightPreview.source.id, result),
                             'Update Relight Mask'
                           );
                         }));

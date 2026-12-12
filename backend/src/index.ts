@@ -4,7 +4,7 @@ import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 import { processInpaintRequest } from './inpaintEngine.js';
 import { SessionStore, isProjectId } from './projectStore.js';
-import { logSmartRemoveBenchmark } from './smartRemoveBenchmark.js';
+import { logRelightBenchmark, logSmartRemoveBenchmark } from './benchmarkLog.js';
 
 function validProjectDimensions(width: unknown, height: unknown) {
   return typeof width === 'number' && Number.isSafeInteger(width) && width > 0
@@ -13,8 +13,18 @@ function validProjectDimensions(width: unknown, height: unknown) {
 
 export function createApp(sessionTtlMs = 30 * 60_000) {
   const app = express();
+  const benchmarkLogPath = process.env.LUMINA_BENCHMARK_LOG;
 
   app.use(cors());
+  app.get('/api/benchmarks/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ enabled: Boolean(benchmarkLogPath) });
+  });
+  app.post('/api/benchmarks/relight', express.json({ limit: '2kb' }), async (req, res) => {
+    if (req.headers['sec-fetch-site'] === 'cross-site') { res.sendStatus(403); return; }
+    if (!benchmarkLogPath) { res.sendStatus(404); return; }
+    res.sendStatus(await logRelightBenchmark(benchmarkLogPath, req.body));
+  });
   app.param('id', (_req, res, next, id) => {
     if (isProjectId(id)) next();
     else res.status(400).json({ error: 'Invalid project identifier' });
@@ -170,7 +180,6 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
   });
 
   const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
-  const benchmarkLogPath = process.env.LUMINA_BENCHMARK_LOG;
 
   app.get('/api/ai/health', async (_req, res) => {
     try {
