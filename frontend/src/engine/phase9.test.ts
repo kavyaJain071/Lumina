@@ -97,6 +97,33 @@ describe('Phase 9: Conversational Execution, Empty-Plan Guard & Visual Intellige
     globalThis.fetch = origFetch;
   });
 
+  it('keeps a semantic region narrowed to part of the image', async () => {
+    const origFetch = globalThis.fetch;
+    const operation = { operationType: 'contrast', parameters: { contrast: 10 }, label: 'Contrast' };
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        usedSlm: true,
+        plan: {
+          operations: [
+            { ...operation, region: 'sky', spatial: 'left_half' },
+            { ...operation, region: 'entire_image', spatial: 'bottom_third' },
+            { ...operation, region: 'sky', spatial: 'nowhere' },
+          ],
+        },
+      }),
+    }) as unknown as typeof fetch;
+
+    const res = await tryParseWithSlm('Give the left half of the sky more punch');
+    globalThis.fetch = origFetch;
+    const sky = { type: 'semantic', target: 'sky' };
+    expect(res!.plan.operations.map((op) => op.region)).toEqual([
+      { type: 'combined', op: 'intersect', left: sky, right: { type: 'spatial', target: 'left_half' } },
+      { type: 'spatial', target: 'bottom_third' },
+      sky,
+    ]);
+  });
+
   it('distinguishes visual questions from editing instructions and answers without editing', () => {
     expect(isVisualQuestion('What is the main subject in this photograph?')).toBe(true);
     expect(isVisualQuestion('Describe the lighting.')).toBe(true);

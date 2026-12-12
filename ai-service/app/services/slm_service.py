@@ -47,6 +47,24 @@ ALLOWED_REGIONS = {
     "center",
 }
 
+ALLOWED_SPATIAL = {
+    "left_half",
+    "right_half",
+    "top_half",
+    "bottom_half",
+    "center",
+    "top_left",
+    "top_right",
+    "bottom_left",
+    "bottom_right",
+    "left_third",
+    "center_third",
+    "right_third",
+    "top_third",
+    "middle_third",
+    "bottom_third",
+}
+
 PARAM_BOUNDS: dict[str, tuple[float, float]] = {
     "exposure": (-2.0, 2.0),
     "brightness": (-100.0, 100.0),
@@ -102,10 +120,13 @@ def validate_slm_plan(raw_obj: Any) -> dict | None:
         if isinstance(raw_exclude, list):
             raw_exclude = raw_exclude[0] if raw_exclude else None
         exclude_str = raw_exclude.lower().strip() if isinstance(raw_exclude, str) else None
+        raw_spatial = item.get("spatial")
+        spatial = raw_spatial.lower().strip() if isinstance(raw_spatial, str) else None
         validated_ops.append(
             {
                 "operationType": op_type,
                 "region": region,
+                "spatial": spatial if spatial in ALLOWED_SPATIAL else None,
                 "exclude": exclude_str if exclude_str in ALLOWED_REGIONS else None,
                 "parameters": clamped_params,
                 "label": str(item.get("label", f"{op_type} on {region}"))[:120],
@@ -171,12 +192,14 @@ class SlmService:
 
         system_prompt = (
             "Convert the photo editing command into strict JSON with keys: "
-            "'summary' (string) and 'operations' (non-empty list of {operationType, region, exclude, parameters, label}). "
+            "'summary' (string) and 'operations' (non-empty list of {operationType, region, spatial, exclude, parameters, label}). "
             f"Allowed operationType: {sorted(ALLOWED_OPERATIONS)}. "
             f"Allowed region: {sorted(ALLOWED_REGIONS)}. "
+            f"Allowed spatial: null or one of {sorted(ALLOWED_SPATIAL)}. It narrows region to that part of the image: "
+            "'left half of the sky' is region 'sky' with spatial 'left_half'. "
             "Every operation MUST include at least one non-zero numeric parameter in 'parameters' "
             "(e.g. exposure: -2..2, brightness/contrast/temperature/tint/saturation/vibrance/highlights/shadows: -100..100, blur: 0..25, sharpen/rain: 0..100). "
-            'Example: {"summary":"Warm sky and brighten subject","operations":[{"operationType":"temperature","region":"sky","exclude":null,"parameters":{"temperature":22},"label":"Warm sky"},{"operationType":"exposure","region":"subject","exclude":"background","parameters":{"exposure":0.35},"label":"Brighten subject"}]}. '
+            'Example: {"summary":"Warm sky and brighten subject","operations":[{"operationType":"temperature","region":"sky","spatial":null,"exclude":null,"parameters":{"temperature":22},"label":"Warm sky"},{"operationType":"exposure","region":"subject","spatial":null,"exclude":"background","parameters":{"exposure":0.35},"label":"Brighten subject"}]}. '
             "Output ONLY valid JSON."
             f"{ctx_line}"
         )
