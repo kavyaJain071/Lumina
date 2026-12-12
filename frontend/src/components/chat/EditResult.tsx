@@ -141,6 +141,12 @@ export function EditResult({ opIds, doc, conversation, onShowArea }: Props) {
             </dd>
             <dt>Model</dt>
             <dd>{op.conversational ? op.conversational.modelUsed ?? 'None (parametric)' : op.inpaintingModel}</dd>
+            {op.conversational?.slmModelId && (
+              <>
+                <dt>Request read by</dt>
+                <dd>{op.conversational.slmModelId}</dd>
+              </>
+            )}
             <dt>New pixels</dt>
             <dd>{op.isGenerative ? 'AI-generated' : 'None'}</dd>
             {op.processingTimeMs > 0 && (

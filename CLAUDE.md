@@ -96,7 +96,7 @@ When adding a field to `AiEditOperation` or `Layer`, also update the clone funct
 
 ### Provider routing and privacy
 
-`provider_manager.py` decides every cloud call by mode (`local_only`, `free_cloud`, `advanced_cloud`), API key and daily quota. New cloud calls must go through `is_provider_allowed` and `record_usage`. The default is `local_only`; `free_cloud` sends the image to Gemini vision when a key is configured. A borrowed GPU (`GPU_SERVICE_URL`) is separate from these modes: the app asks before the first generated edit. Stability inpainting also requires `advanced_cloud` and explicit per-call approval.
+`provider_manager.py` decides every cloud call by mode (`local_only`, `free_cloud`, `advanced_cloud`), API key and daily quota. New cloud calls must go through `is_provider_allowed` and `record_usage`. The default is `local_only`; in `free_cloud` with a key, Gemini reads the text of requests the rules cannot (`cloud_reasoning.py`; `textReader` in `/providers/status`), and receives the image only if `GEMINI_VISION_ENABLED=true` (off by default). A borrowed GPU (`GPU_SERVICE_URL`) is separate from these modes: the app asks before the first generated edit. Stability inpainting also requires `advanced_cloud` and explicit per-call approval.
 
 ### Sessions
 

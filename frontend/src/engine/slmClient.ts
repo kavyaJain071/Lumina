@@ -24,6 +24,10 @@ export type AiBillingMode = 'local_only' | 'free_cloud' | 'advanced_cloud';
 
 export interface ProviderStatusResponse {
   remoteGpu?: boolean;
+  /** Cloud provider that would read a request the rules cannot, if any. */
+  textReader?: string | null;
+  /** True when photos are also sent out to be described. */
+  cloudVision?: boolean;
   mode: AiBillingMode;
   quotaDateUtc: string;
   resetSchedule: string;

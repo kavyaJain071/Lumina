@@ -325,7 +325,7 @@ export default function App() {
     doc: activeDoc,
     setTabs,
     inpaintMode,
-    useLanguageModel: slmStatus?.enabled ?? false,
+    useLanguageModel: Boolean(slmStatus?.enabled || providerStatus?.textReader),
     remoteGpu: providerStatus?.remoteGpu ?? false,
     onUndo: handleUndo,
     onRedo: handleRedo,
@@ -347,12 +347,12 @@ export default function App() {
     acceptRelightMeasurement(measurement.op, 'apply');
   }, [activeDoc?.aiOperations, conversation.lastOpId]);
 
-  // Photo summary for suggestions and questions. In cloud modes it is only made when
-  // the person asks for something, so opening a photo never sends it anywhere.
+  // Photo summary for suggestions and questions. Where photos go to a cloud service to
+  // be described, it is only made on request, so opening a photo never sends it anywhere.
   const photoLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId);
   const activeSignature = activeDoc && photoLayer?.canvas ? getLayerStateSignature(activeDoc, photoLayer.id) : '';
   useEffect(() => {
-    if (!activeDoc || !photoLayer?.canvas || providerStatus?.mode !== 'local_only') return;
+    if (!activeDoc || !photoLayer?.canvas || providerStatus?.cloudVision !== false) return;
     const controller = new AbortController();
     getOrAnalyzeVisualContext(
       activeDoc.id,
@@ -361,7 +361,7 @@ export default function App() {
       controller.signal
     ).then(setVisualContext, () => {});
     return () => controller.abort();
-  }, [activeDoc?.id, activeSignature, providerStatus?.mode]);
+  }, [activeDoc?.id, activeSignature, providerStatus?.cloudVision]);
 
   const handleSaveProject = useCallback(async () => {
     if (!activeDoc) return;

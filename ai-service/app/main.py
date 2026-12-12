@@ -13,7 +13,8 @@ from app.services.model_manager import model_manager
 from app.services.preprocessing import decode_base64_image, decode_base64_mask
 from app.services.segmentation_service import segmentation_service
 from app.services.slm_service import REFUSED_PROMPT, slm_service
-from app.services.gemini_vision import gemini_vision_status
+from app.services.cloud_reasoning import cloud_reader
+from app.services.gemini_vision import can_use_gemini_vision, gemini_vision_status
 from app.services.provider_manager import provider_manager
 from app.services.sdxl_inpainting import remote_gpu_url
 from app.services.vision_service import vision_service
@@ -149,7 +150,12 @@ def vision_status():
 
 @app.get("/providers/status")
 def providers_status():
-    return {**provider_manager.status(), "remoteGpu": bool(remote_gpu_url())}
+    return {
+        **provider_manager.status(),
+        "remoteGpu": bool(remote_gpu_url()),
+        "textReader": cloud_reader(),
+        "cloudVision": can_use_gemini_vision(),
+    }
 
 
 @app.post("/providers/mode")
