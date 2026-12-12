@@ -2,11 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { compositeDocument, getWorkingLayerCanvas } from '../engine/compositor';
 import { paintBrushDab } from '../engine/masking';
 import {
+  addToSelection,
   combineSelections,
   createEllipseMask,
   createMagicWandMask,
   createPolygonMask,
   createRectMask,
+  deselectAt,
+  isSelectedAt,
   paintSelectionDab,
   renderSelectionOverlay,
 } from '../engine/selection';
@@ -110,6 +113,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const layerOriginRef = useRef<{ x: number; y: number; lx: number; ly: number } | null>(null);
   const lastBrushPtRef = useRef<Point | null>(null);
+  // Outlines of the objects tapped so far, so one can be dropped without its neighbours.
+  const tappedObjectsRef = useRef<Uint8Array[]>([]);
+  useEffect(() => {
+    if (!doc.selection) tappedObjectsRef.current = [];
+  }, [doc.selection]);
   const touchPointersRef = useRef<Map<number, Point>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number; panX: number; panY: number; midX: number; midY: number } | null>(null);
 
@@ -227,19 +235,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           tint: showSelectionMaskOverlay,
           edge: Math.max(1, Math.round(1.5 / doc.zoom)),
         });
-        if (activeTool === 'smart-remove' && doc.selection.bounds.width > 0) {
-          ctx.save();
-          ctx.strokeStyle = 'rgba(59,130,246,0.9)';
-          ctx.lineWidth = 1.5 / doc.zoom;
-          ctx.setLineDash([4 / doc.zoom, 3 / doc.zoom]);
-          ctx.strokeRect(
-            doc.selection.bounds.x,
-            doc.selection.bounds.y,
-            doc.selection.bounds.width,
-            doc.selection.bounds.height
-          );
-          ctx.restore();
-        }
       }
 
       // 2. Rubylith mask overlay if enabled on active layer
@@ -990,6 +985,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             }
             return sampled;
           })();
+          // Tapping collects objects; tapping a highlighted one drops it again.
+          const collects = selectionMode === 'replace' || selectionMode === 'add';
+          if (selectionMode === 'replace' && lassoPoints.length <= 2 && isSelectedAt(doc.selection, dragStart.x, dragStart.y)) {
+            const rest = deselectAt(doc.selection!, dragStart.x, dragStart.y, tappedObjectsRef.current);
+            tappedObjectsRef.current = rest.objects;
+            onUpdateDoc((d) => ({ ...d, selection: rest.selection }), 'Deselect Object');
+            setDragStart(null);
+            setDragCurrent(null);
+            setLassoPoints([]);
+            return;
+          }
           const segSignal = onSmartRemoveSegmentStart?.();
           const workingCanvas = getWorkingLayerCanvas(doc, activeLayer);
           segmentWithSam({ layerCanvas: workingCanvas, points: pts, signal: segSignal })
@@ -1000,16 +1006,18 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 onSmartRemoveSegmentError?.('SAM returned no object mask at that point. Try clicking directly on the object.');
                 return;
               }
-              const nextSel = combineSelections(
-                doc.selection,
-                best.mask,
-                doc.width,
-                doc.height,
-                selectionMode,
-                selectionFeather
-              );
+              if (collects) tappedObjectsRef.current = [...tappedObjectsRef.current, best.mask];
               onSmartRemoveSegmented?.(best.confidence, `${samRes.modelUsed} (${samRes.device})`, best.mask);
-              onUpdateDoc((d) => ({ ...d, selection: nextSel }), 'SAM Object Selection');
+              // Read the selection now, not when tapped: an earlier tap may have landed since.
+              onUpdateDoc(
+                (d) => ({
+                  ...d,
+                  selection: collects
+                    ? addToSelection(d.selection, best.mask, d.width, d.height, selectionFeather)
+                    : combineSelections(d.selection, best.mask, d.width, d.height, selectionMode, selectionFeather),
+                }),
+                'SAM Object Selection'
+              );
             })
             .catch((err) => {
               if (err instanceof DOMException && err.name === 'AbortError') return;

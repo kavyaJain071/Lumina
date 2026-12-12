@@ -73,6 +73,66 @@ export function combineSelections(
   };
 }
 
+/** Adds a tapped or circled object to what is already selected. */
+export function addToSelection(
+  existing: SelectionState | null,
+  objectMask: Uint8Array,
+  width: number,
+  height: number,
+  feather = 0
+): SelectionState | null {
+  // Only the new object is feathered, so earlier ones do not blur further with each tap.
+  const added = combineSelections(null, objectMask, width, height, 'replace', feather);
+  if (!added) return existing;
+  return combineSelections(existing, added.mask, width, height, 'add');
+}
+
+/**
+ * Drops what was tapped at (x, y) and keeps the rest. A tapped object is taken out
+ * by its own outline, so a neighbour it touches stays. Anything else selected
+ * there, such as a painted patch, is dropped as one connected patch.
+ */
+export function deselectAt(
+  sel: SelectionState,
+  x: number,
+  y: number,
+  objects: Uint8Array[] = []
+): { selection: SelectionState | null; objects: Uint8Array[] } {
+  const { width, height } = sel;
+  const start = Math.floor(y) * width + Math.floor(x);
+  const mask = new Uint8Array(sel.mask);
+  const hit = [...objects].reverse().find((o) => o.length === mask.length && o[start] >= 128);
+  if (hit) {
+    const others = objects.filter((o) => o !== hit && o.length === mask.length);
+    for (let i = 0; i < mask.length; i++) {
+      if (hit[i] > 0 && !others.some((o) => o[i] >= 128)) mask[i] = 0;
+    }
+    return { selection: combineSelections(null, mask, width, height, 'replace'), objects: others };
+  }
+  const stack: number[] = [];
+  const clear = (i: number) => {
+    if (mask[i] === 0) return;
+    mask[i] = 0;
+    stack.push(i);
+  };
+  clear(start);
+  while (stack.length > 0) {
+    const i = stack.pop()!;
+    const col = i % width;
+    if (col > 0) clear(i - 1);
+    if (col < width - 1) clear(i + 1);
+    if (i >= width) clear(i - width);
+    if (i < width * (height - 1)) clear(i + width);
+  }
+  return { selection: combineSelections(null, mask, width, height, 'replace'), objects };
+}
+
+/** True where a tap lands on something already selected. */
+export function isSelectedAt(sel: SelectionState | null, x: number, y: number): boolean {
+  if (!sel?.active || x < 0 || y < 0 || x >= sel.width || y >= sel.height) return false;
+  return sel.mask[Math.floor(y) * sel.width + Math.floor(x)] >= 128;
+}
+
 export function createRectMask(
   docW: number,
   docH: number,

@@ -21,7 +21,7 @@ const NOT_OBJECTS = new Set(
     'middle upper lower half third side corner lot area region part selection it them everything something anything all ' +
     'one same last previous day night morning evening sunset sunrise hour golden blue neon cinematic studio overcast ' +
     'daylight indoor outdoor vibe atmosphere detail details clarity noise temperature tint hue gamma levels layer ' +
-    'layers text canvas document image\'s colour photo\'s crop rest previous').split(' ')
+    'layers text canvas document image\'s colour photo\'s crop rest previous both').split(' ')
 );
 
 const SINGULAR_S = /(?:ss|us|is|glasses|jeans|stairs|scissors)$/;

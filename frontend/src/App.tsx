@@ -281,6 +281,11 @@ export default function App() {
     setSrRefinement(null);
   }, [activeTabId]);
 
+  // With nothing selected, the next tap starts a new set of objects.
+  useEffect(() => {
+    if (!activeDoc?.selection) setSrOriginalAiMask(null);
+  }, [activeDoc?.selection]);
+
   // Keep brush color synced with foregroundColor
   useEffect(() => {
     setBrush((b) => ({ ...b, color: foregroundColor }));
@@ -1345,9 +1350,11 @@ export default function App() {
                 : undefined
             }
             onSmartRemoveSegmentStart={() => {
-              srSegAbortRef.current?.abort();
-              const ctrl = new AbortController();
-              srSegAbortRef.current = ctrl;
+              let ctrl = srSegAbortRef.current;
+              if (!ctrl || ctrl.signal.aborted) {
+                ctrl = new AbortController();
+                srSegAbortRef.current = ctrl;
+              }
               setSrSegmenting(true);
               setSrStage('detecting_object');
               setSrError(null);
@@ -1363,7 +1370,11 @@ export default function App() {
               setSrStage('selection_ready');
               setSrConfidence(conf);
               setSrMethod(method);
-              setSrOriginalAiMask(rawMask ? new Uint8Array(rawMask) : null);
+              setSrOriginalAiMask((previous) => {
+                if (!rawMask) return null;
+                if (previous?.length !== rawMask.length) return new Uint8Array(rawMask);
+                return previous.map((value, i) => Math.max(value, rawMask[i]));
+              });
               setSrError(null);
             }}
           />
