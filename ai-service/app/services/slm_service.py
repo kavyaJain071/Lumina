@@ -204,6 +204,11 @@ class SlmService:
             "fallbackActive": not SLM_ENABLED,
         }
 
+    def preload(self) -> None:
+        """Loads the model before the first request, which would otherwise time out."""
+        if SLM_ENABLED and SLM_PROVIDER == "transformers":
+            self._ensure_transformers_model()
+
     def _ensure_transformers_model(self) -> tuple[Any, Any]:
         with self._lock:
             if self._model is None or self._tokenizer is None:
@@ -306,6 +311,12 @@ class SlmService:
                 data = json.loads(resp.read().decode("utf-8"))
             raw_text = data.get("response", "")
         else:
+            if self._model is None and self._lock.locked():
+                return {
+                    "usedSlm": False,
+                    "fallbackRequired": True,
+                    "reason": "The language model is still loading.",
+                }
             model, tokenizer = self._ensure_transformers_model()
             messages = [
                 {"role": "system", "content": system_prompt},
@@ -322,7 +333,10 @@ class SlmService:
         if not match:
             return {"usedSlm": False, "fallbackRequired": True, "reason": "SLM output was not valid JSON."}
 
-        parsed_json = json.loads(match.group(0))
+        try:
+            parsed_json = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return {"usedSlm": False, "fallbackRequired": True, "reason": "SLM output was not valid JSON."}
         validated = validate_slm_plan(parsed_json)
         if not validated:
             return {"usedSlm": False, "fallbackRequired": True, "reason": "SLM plan failed schema validation."}

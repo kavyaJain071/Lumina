@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import threading
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -20,23 +21,24 @@ from app.services.vision_service import vision_service
 logger = logging.getLogger(__name__)
 
 
+def preload_models() -> None:
+    for name, load in (
+        ("SAM", model_manager.get_sam),
+        ("Grounding DINO", model_manager.get_grounding),
+        ("LaMa", model_manager.get_lama),
+        ("Language", slm_service.preload),
+    ):
+        try:
+            load()
+            logger.info("%s model loaded successfully", name)
+        except Exception as e:
+            logger.exception("Failed to load %s model: %s", name, e)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    try:
-        model_manager.get_sam()
-        logger.info("SAM model loaded successfully")
-    except Exception as e:
-        logger.exception("Failed to load SAM model: %s", e)
-    try:
-        model_manager.get_grounding()
-        logger.info("Grounding DINO model loaded successfully")
-    except Exception as e:
-        logger.exception("Failed to load Grounding DINO model: %s", e)
-    try:
-        model_manager.get_lama()
-        logger.info("LaMa model loaded successfully")
-    except Exception as e:
-        logger.exception("Failed to load LaMa model: %s", e)
+    # A first run downloads gigabytes, so the service answers while the models load.
+    threading.Thread(target=preload_models, daemon=True).start()
     yield
 
 

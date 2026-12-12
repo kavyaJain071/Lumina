@@ -9,6 +9,7 @@ from app.main import app
 from app.services import sdxl_inpainting as sdxl_module
 from app.services.fill_matching import is_hard_fill, match_surroundings
 from app.services.grounding_service import normalize_query, refine_mask_edges, select_boxes
+from app.services.segmentation_service import choose_box_mask, remove_specks
 from app.services.slm_service import validate_slm_plan
 from tests.test_ai_service import _img_to_b64, _make_test_scene, _mask_to_b64
 
@@ -141,3 +142,22 @@ def test_nothing_is_sent_to_the_gpu_service_without_consent(monkeypatch):
         "task": "replace", "prompt": "a wooden bench",
     })
     assert response.status_code == 503
+
+
+def test_box_mask_prefers_the_thin_object_over_the_wall_behind_it():
+    box = [10.0, 10.0, 90.0, 90.0]
+    thin = np.zeros((100, 100), dtype=bool)
+    thin[10:90, 48:53] = True
+    behind = np.zeros((100, 100), dtype=bool)
+    behind[10:90, 10:90] = True
+    behind[thin] = False
+    assert choose_box_mask([behind, thin], np.array([0.74, 0.66]), box) == 1
+
+
+def test_remove_specks_keeps_the_object_and_fills_pinholes():
+    mask = np.zeros((100, 100), dtype=np.uint8)
+    mask[20:60, 20:60] = 255
+    mask[40, 40] = 0
+    mask[90, 90] = 255
+    cleaned = remove_specks(mask)
+    assert cleaned[40, 40] == 255 and cleaned[90, 90] == 0
