@@ -23,6 +23,7 @@ export interface SlmStatus {
 export type AiBillingMode = 'local_only' | 'free_cloud' | 'advanced_cloud';
 
 export interface ProviderStatusResponse {
+  remoteGpu?: boolean;
   mode: AiBillingMode;
   quotaDateUtc: string;
   resetSchedule: string;

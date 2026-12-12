@@ -21,6 +21,7 @@ const STYLES =
 const NAMED_ARTIST =
   /\bin the style of\s+(?!a\b|an\b|the\b)|\b(?:like|by)\s+(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|dali|dalí|ghibli|miyazaki|rembrandt|klimt)\b|\b(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|ghibli|miyazaki|klimt)\b/;
 const IDENTITY = /\b(face|eyes?|nose|lips?|mouth|teeth|skin|hair|beard|age|smile|body|weight)\b/;
+const RESHAPE = /\b(slim(?:mer)?|thinner|fatter|younger|older|bigger|smaller|longer|shorter|reshape)\b/;
 /** Values that are ordinary adjustments, not new content. */
 const ADJUSTMENT_VALUE =
   /^(?:be\s+|look\s+)?(?:a\s+(?:bit|little)\s+|slightly\s+|more\s+|less\s+)?(warm|cool|bright|dark|soft|sharp|vivid|saturated|colorful|blur|black and white|monochrome|grayscale|golden hour|sunset|blue hour|morning|overcast|cinematic|dramatic|neon|studio|daylight)/;
@@ -47,6 +48,8 @@ export function matchGenerativeRequest(command: string): GenerativeMatch | null 
   const text = command.trim().toLowerCase().replace(/[.!?]+$/, '').replace(/^(?:please\s+|can you\s+|could you\s+|now\s+)+/, '');
 
   if (NAMED_ARTIST.test(text)) return { refusal: ARTIST_REFUSAL };
+
+  if (IDENTITY.test(text) && RESHAPE.test(text)) return { refusal: IDENTITY_REFUSAL };
 
   const style = text.match(STYLES);
   if (style && /\b(make|turn|convert|style|restyle|paint|render|transform|give)\b/.test(text)) {

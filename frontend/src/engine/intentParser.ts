@@ -718,7 +718,7 @@ export function parseConversationalCommand(
     parameters.saturation = -Math.round(15 * mag);
     parameters.contrast = -Math.round(8 * mag);
     ops.push(`Saturation ${parameters.saturation}`, `Contrast ${parameters.contrast}`);
-  } else if (/\b(saturat|vibran|vivid|colorful|richer)\b/.test(text) || (/\bpop\b/.test(text) && parameters.vibrance === undefined)) {
+  } else if (/\b(saturat(?:e|ed|ion)?|vibran(?:t|ce)?|vivid|colorful|richer)\b/.test(text) || (/\bpop\b/.test(text) && parameters.vibrance === undefined)) {
     const reduce = /\b(reduce|desaturate|less|muted|lower)\b/.test(text);
     if (/\b(vibran|richer)\b/.test(text)) {
       parameters.vibrance = (reduce ? -1 : 1) * Math.round(26 * mag);
