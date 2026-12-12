@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeAll } from 'vitest';
+import { describe, expect, it, beforeAll, vi } from 'vitest';
 import { SessionStore } from './projectStore.js';
 import request from 'supertest';
 import { createApp } from './index.js';
@@ -96,19 +96,30 @@ describe('Lumina Backend API', () => {
   });
 
   it('isolates projects across sessions and expires abandoned data', async () => {
-    const isolated = createApp(100);
-    const client = request.agent(isolated);
-    const other = request.agent(isolated);
-    const payload = { name: 'Private', width: 2, height: 2, document: { layers: [] } };
-    const saved = await client.post('/api/projects').send(payload).expect(201);
-    const url = '/api/projects/' + saved.body.project.id;
-    await other.get(url).expect(404);
-    await other.put(url + '/autosave').send(payload).expect(404);
-    await other.delete(url).expect(404);
-    expect((await other.get('/api/projects')).body.projects).toEqual([]);
-    await client.get(url).expect(200);
-    await new Promise(resolve => setTimeout(resolve, 150));
-    await client.get(url).expect(404);
+    const ttlMs = 100;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const isolated = createApp(ttlMs);
+      const client = request.agent(isolated);
+      const other = request.agent(isolated);
+      const payload = { name: 'Private', width: 2, height: 2, document: { layers: [] } };
+      const saved = await client.post('/api/projects').send(payload).expect(201);
+      const url = '/api/projects/' + saved.body.project.id;
+      await other.get(url).expect(404);
+      await other.put(url + '/autosave').send(payload).expect(404);
+      await other.delete(url).expect(404);
+      expect((await other.get('/api/projects')).body.projects).toEqual([]);
+
+      vi.advanceTimersByTime(ttlMs - 1);
+      await client.get(url).expect(200);
+      vi.advanceTimersByTime(1);
+      await client.get(url).expect(200);
+
+      vi.advanceTimersByTime(ttlMs);
+      await client.get(url).expect(404);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('processes /api/ai/inpaint with variants and rejects invalid payloads', async () => {
