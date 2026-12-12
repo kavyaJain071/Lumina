@@ -14,7 +14,7 @@ services:
       - SLM_MODEL_ID=${SLM_MODEL_ID:-Qwen/Qwen2.5-1.5B-Instruct}
       - LUMINA_AI_MODE=${LUMINA_AI_MODE:-local_only}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_VISION_ENABLED=${GEMINI_VISION_ENABLED:-true}
+      - GEMINI_VISION_ENABLED=${GEMINI_VISION_ENABLED:-false}
       - GEMINI_VISION_MODEL=${GEMINI_VISION_MODEL:-gemini-3.5-flash-lite}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GROQ_MODEL_ID=${GROQ_MODEL_ID:-llama-3.3-70b-versatile}

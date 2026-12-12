@@ -74,6 +74,22 @@ The AI service used about 2 GB of memory with Grounding DINO, SAM and LaMa loade
 
 **Why the language model is off.** On this hardware Qwen2.5-1.5B took over 80 seconds per request (and about 6.7 GB at peak in int8). Qwen2.5-0.5B answered in 7 to 11 seconds but often wrongly, for example darkening a sky the request asked to liven up. Set `SLM_ENABLED=true` to try it on a stronger machine. SDXL has not been measured.
 
+## Gemini for unusual wording (optional)
+
+The built-in rules read every request first. Gemini can read what they cannot, without loading a
+language model on your computer.
+
+1. Create a key at https://aistudio.google.com/apikey.
+2. In `.env` (copy `.env.example` first) set `LUMINA_AI_MODE=free_cloud` and `GEMINI_API_KEY`.
+3. Restart the AI service: `docker compose up -d ai-service` (add `-f docker-compose.dev.yml` in
+   development), then reload the page.
+
+Sent to Google: the text you type, your last three edit requests and a short description of the photo
+(scene, subjects, lighting). The photo itself is sent only if you also set
+`GEMINI_VISION_ENABLED=true`. Google may use free-tier content to improve its products; check the
+current terms. Edits read this way name the model under Details. This has been tested with a mocked
+reply, not yet with a real key.
+
 ## Borrowed GPU (optional)
 
 Without one, everything except new content and restyling works, and removals use LaMa.
@@ -94,7 +110,7 @@ Run `npm run bench:commands` from `frontend`. It scores the rule planner on the 
 
 ### Verify cloud vision
 
-Set `GEMINI_API_KEY` and `GEMINI_VISION_MODEL` in the AI service environment. Use a model available to the test account and set `LUMINA_AI_MODE=free_cloud`. Start Uvicorn from `ai-service` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the project's Python environment.
+Set `GEMINI_API_KEY`, `GEMINI_VISION_MODEL` and `GEMINI_VISION_ENABLED=true` in the AI service environment. Use a model available to the test account and set `LUMINA_AI_MODE=free_cloud`. Start Uvicorn from `ai-service` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the project's Python environment.
 
 With the service running, use PowerShell to send a synthetic or licensed PNG fixture.
 

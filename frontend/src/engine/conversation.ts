@@ -84,7 +84,8 @@ interface Understood {
   plan: ConversationalOperationPlan;
   editor: AiEditorActionPlan;
   doc: DocumentTab;
-  byModel: boolean;
+  /** The language model that read part of the request, if one did. */
+  readBy?: string;
   editorErrors: string[];
   editorDone: string[];
 }
@@ -108,7 +109,7 @@ async function understand(command: string, context: ConversationContext): Promis
     previousConversationalOps: committedEdits(doc),
     visualContext: context.visualContext,
   });
-  let byModel = false;
+  let readBy: string | undefined;
 
   // The language model reads what the rules could not. It never replaces a plan
   // the rules understood, or a refusal.
@@ -119,7 +120,7 @@ async function understand(command: string, context: ConversationContext): Promis
     const result = await askModel(text);
     if (result) {
       plan = result.plan;
-      byModel = true;
+      readBy = result.modelId;
     }
   } else if (context.useLanguageModel && plan.unparsed?.length) {
     const operations = [...plan.operations];
@@ -128,14 +129,14 @@ async function understand(command: string, context: ConversationContext): Promis
       const result = await askModel(clause);
       if (result) {
         operations.push(...result.plan.operations);
-        byModel = true;
+        readBy = result.modelId;
       } else {
         unparsed.push(clause);
       }
     }
     plan = { ...plan, operations, unparsed };
   }
-  return { plan, editor, doc, byModel, editorErrors, editorDone };
+  return { plan, editor, doc, readBy, editorErrors, editorDone };
 }
 
 function resolve(region: RegionSpec, doc: DocumentTab, context: ConversationContext): Promise<ResolvedRegionResult> {
@@ -173,7 +174,7 @@ export async function runCommand(command: string, context: ConversationContext):
     return { kind: 'message', text: answerVisualQuestion(command, context.visualContext) };
   }
 
-  const { plan, editor, doc, byModel, editorErrors, editorDone } = await understand(command, context);
+  const { plan, editor, doc, readBy, editorErrors, editorDone } = await understand(command, context);
   if (editor.commands.length > 0) {
     if (editorErrors.length > 0 && editorDone.length === 0) {
       return { kind: 'message', text: editorErrors.join(' '), isError: true };
@@ -213,7 +214,9 @@ export async function runCommand(command: string, context: ConversationContext):
   if (plan.operations.length === 0) {
     return { kind: 'message', text: 'I could not find an edit in that. Try "brighten the sky" or "remove the lamp".' };
   }
-  const turn = await executePlan(command, plan, { ...context, doc }, byModel);
+  const turn = await executePlan(command, plan, { ...context, doc }, readBy);
+  // Edits show the reader under Details. A request for confirmation has no card yet.
+  if (readBy && turn.kind === 'confirm') return { ...turn, text: `${turn.text} (Read by ${readBy}.)` };
   return turn.kind === 'edit' ? { ...turn, baseDoc } : turn;
 }
 
@@ -222,7 +225,7 @@ export async function executePlan(
   command: string,
   plan: ConversationalOperationPlan,
   context: ConversationContext,
-  byModel = false
+  readBy?: string
 ): Promise<Turn> {
   const { doc } = context;
   const removals = plan.operations.filter((o) => o.isRemoval);
@@ -263,7 +266,7 @@ export async function executePlan(
       };
     }
 
-    const op = await buildToneEdit(command, adjustments, plan.summary, doc, context, byModel);
+    const op = await buildToneEdit(command, adjustments, plan.summary, doc, context, readBy);
     if (!op) return { kind: 'message', text: 'That area is empty, so nothing changed.' };
     return {
       kind: 'edit',
@@ -282,7 +285,7 @@ async function buildToneEdit(
   summary: string,
   doc: DocumentTab,
   context: ConversationContext,
-  byModel: boolean
+  readBy?: string
 ): Promise<AiEditOperation | null> {
   const subOps: ConversationalSubOperation[] = [];
   for (const item of items) {
@@ -357,7 +360,8 @@ async function buildToneEdit(
       intensityScale: 1,
       pixelGeneration: 'None',
       modelUsed,
-      parserSource: byModel ? 'slm' : 'rule-based-fallback',
+      parserSource: readBy ? 'slm' : 'rule-based-fallback',
+      slmModelId: readBy,
       isPreview: false,
       subOperations: subOps,
     },
@@ -467,8 +471,7 @@ export async function confirmPending(pending: PendingAction, context: Conversati
       pending.then,
       pending.then.map((o) => o.label).join(' • '),
       { ...working, selection: null },
-      context,
-      false
+      context
     );
     if (tone) ops.push(tone);
   }
