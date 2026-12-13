@@ -10,7 +10,7 @@ from PIL import Image
 
 from app.services.provider_manager import provider_manager
 
-GEMINI_VISION_ENABLED = os.environ.get("GEMINI_VISION_ENABLED", "true").lower() in ("1", "true", "yes")
+GEMINI_VISION_ENABLED = os.environ.get("GEMINI_VISION_ENABLED", "false").lower() in ("1", "true", "yes")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_VISION_MODEL = os.environ.get("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite").strip()
 

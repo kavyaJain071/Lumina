@@ -1,6 +1,6 @@
 import { generateLayerThumbnail } from './compositor';
 import { createMaskPreviewDataUrl } from './smartRemove';
-import { BlendMode, DEFAULT_ADJUSTMENTS, DocumentTab, Layer, TextLayerData } from './types';
+import { AiEditOperation, BlendMode, DEFAULT_ADJUSTMENTS, DocumentTab, Layer, LightDirection, TextLayerData } from './types';
 
 export const DEFAULT_TEXT_DATA: TextLayerData = {
   content: 'Double-click to edit',
@@ -293,6 +293,100 @@ export function resetLayerTransformInDoc(doc: DocumentTab, layerId: string): Doc
   };
 }
 
+interface DocumentGeometry {
+  width: number;
+  height: number;
+  mask: (mask: Uint8Array) => Uint8Array;
+  region: (region: AiEditOperation['region']) => AiEditOperation['region'];
+  patch: (canvas: HTMLCanvasElement, region: AiEditOperation['region']) => HTMLCanvasElement;
+  direction?: (direction: LightDirection) => LightDirection;
+}
+
+/** Moves every AI edit with the document, so replaying it still hits the same pixels. */
+function remapAiOperations(doc: DocumentTab, geometry: DocumentGeometry): AiEditOperation[] {
+  const { width, height } = geometry;
+  const remapMask = <T extends { maskData: Uint8Array; maskPreviewUrl: string }>(item: T): T => {
+    if (item.maskData.length !== doc.width * doc.height) return item;
+    const maskData = geometry.mask(item.maskData);
+    return { ...item, maskData, maskPreviewUrl: createMaskPreviewDataUrl(maskData, width, height) };
+  };
+  const remapLighting = <T extends { lighting?: { direction: LightDirection } }>(item: T): T =>
+    item.lighting && geometry.direction
+      ? { ...item, lighting: { ...item.lighting, direction: geometry.direction(item.lighting.direction) } }
+      : item;
+
+  return (doc.aiOperations ?? []).map((op) => {
+    const region = geometry.region(op.region);
+    return {
+      ...remapMask(op),
+      region,
+      variants: op.variants.map((v) => ({ ...v, patchCanvas: geometry.patch(v.patchCanvas, region) })),
+      conversational: op.conversational && {
+        ...remapLighting(op.conversational),
+        subOperations: op.conversational.subOperations?.map((sub) => remapLighting(remapMask(sub))),
+      },
+    };
+  });
+}
+
+/** Rebuilds a mask by looking up the source pixel for each destination pixel. */
+function mapMaskPixels(
+  mask: Uint8Array,
+  sourceWidth: number,
+  width: number,
+  height: number,
+  source: (x: number, y: number) => [number, number]
+): Uint8Array {
+  const out = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [sx, sy] = source(x, y);
+      out[y * width + x] = mask[sy * sourceWidth + sx];
+    }
+  }
+  return out;
+}
+
+function resizeMask(mask: Uint8Array, oldW: number, oldH: number, width: number, height: number): Uint8Array {
+  const out = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const fy = Math.max(0, Math.min(oldH - 1, ((y + 0.5) * oldH) / height - 0.5));
+    const y0 = Math.floor(fy);
+    const y1 = Math.min(oldH - 1, y0 + 1);
+    const ty = fy - y0;
+    for (let x = 0; x < width; x++) {
+      const fx = Math.max(0, Math.min(oldW - 1, ((x + 0.5) * oldW) / width - 0.5));
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(oldW - 1, x0 + 1);
+      const tx = fx - x0;
+      const top = mask[y0 * oldW + x0] * (1 - tx) + mask[y0 * oldW + x1] * tx;
+      const bottom = mask[y1 * oldW + x0] * (1 - tx) + mask[y1 * oldW + x1] * tx;
+      out[y * width + x] = Math.round(top * (1 - ty) + bottom * ty);
+    }
+  }
+  return out;
+}
+
+const CLOCKWISE_LIGHT: Record<LightDirection, LightDirection> = {
+  top: 'right',
+  right: 'bottom',
+  bottom: 'left',
+  left: 'top',
+  top_left: 'top_right',
+  top_right: 'bottom_right',
+  bottom_right: 'bottom_left',
+  bottom_left: 'top_left',
+  center: 'center',
+};
+
+function flipLight(direction: LightDirection, axis: 'h' | 'v'): LightDirection {
+  const [a, b] = axis === 'h' ? ['left', 'right'] : ['top', 'bottom'];
+  return direction
+    .split('_')
+    .map((part) => (part === a ? b : part === b ? a : part))
+    .join('_') as LightDirection;
+}
+
 export function resizeDocumentInDoc(doc: DocumentTab, newWidth: number, newHeight: number): DocumentTab {
   const w = Math.max(16, Math.min(8192, Math.round(newWidth)));
   const h = Math.max(16, Math.min(8192, Math.round(newHeight)));
@@ -328,6 +422,28 @@ export function resizeDocumentInDoc(doc: DocumentTab, newWidth: number, newHeigh
     width: w,
     height: h,
     layers: nextLayers,
+    aiOperations: remapAiOperations(doc, {
+      width: w,
+      height: h,
+      mask: (mask) => resizeMask(mask, doc.width, doc.height, w, h),
+      region: (r) => {
+        const x = Math.round(r.x * sx);
+        const y = Math.round(r.y * sy);
+        return {
+          x,
+          y,
+          width: Math.max(1, Math.round((r.x + r.width) * sx) - x),
+          height: Math.max(1, Math.round((r.y + r.height) * sy) - y),
+        };
+      },
+      patch: (canvas, region) => {
+        const out = document.createElement('canvas');
+        out.width = region.width;
+        out.height = region.height;
+        out.getContext('2d')!.drawImage(canvas, 0, 0, region.width, region.height);
+        return out;
+      },
+    }),
     selection: null,
   };
 }
@@ -390,6 +506,30 @@ export function rotateDocumentInDoc(doc: DocumentTab, angle: 90 | -90 | 180): Do
     width: nextW,
     height: nextH,
     layers: nextLayers,
+    aiOperations: remapAiOperations(doc, {
+      width: nextW,
+      height: nextH,
+      mask: (mask) =>
+        mapMaskPixels(mask, doc.width, nextW, nextH, (x, y) =>
+          angle === 90
+            ? [y, doc.height - 1 - x]
+            : angle === -90
+              ? [doc.width - 1 - y, x]
+              : [doc.width - 1 - x, doc.height - 1 - y]
+        ),
+      region: (r) => ({
+        x: angle === 90 ? doc.height - (r.y + r.height) : angle === -90 ? r.y : doc.width - (r.x + r.width),
+        y: angle === 90 ? r.x : angle === -90 ? doc.width - (r.x + r.width) : doc.height - (r.y + r.height),
+        width: swap ? r.height : r.width,
+        height: swap ? r.width : r.height,
+      }),
+      patch: rotateCanvas,
+      direction: (d) => {
+        const turns = angle === 90 ? 1 : angle === 180 ? 2 : 3;
+        for (let i = 0; i < turns; i++) d = CLOCKWISE_LIGHT[d];
+        return d;
+      },
+    }),
     selection: null,
   };
 }
@@ -423,6 +563,21 @@ export function flipDocumentInDoc(doc: DocumentTab, axis: 'h' | 'v'): DocumentTa
   return {
     ...doc,
     layers: nextLayers,
+    aiOperations: remapAiOperations(doc, {
+      width: doc.width,
+      height: doc.height,
+      mask: (mask) =>
+        mapMaskPixels(mask, doc.width, doc.width, doc.height, (x, y) =>
+          axis === 'h' ? [doc.width - 1 - x, y] : [x, doc.height - 1 - y]
+        ),
+      region: (r) => ({
+        ...r,
+        x: axis === 'h' ? doc.width - (r.x + r.width) : r.x,
+        y: axis === 'v' ? doc.height - (r.y + r.height) : r.y,
+      }),
+      patch: flipCanvas,
+      direction: (d) => flipLight(d, axis),
+    }),
     selection: null,
   };
 }

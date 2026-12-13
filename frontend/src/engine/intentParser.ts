@@ -8,6 +8,7 @@ import {
   SemanticTarget,
   SpatialTarget,
 } from './types';
+import { findObjectMention } from './objectWords';
 
 export type IntentAction =
   | 'adjust'
@@ -96,9 +97,9 @@ export const CONVERSATIONAL_PRESETS: Record<string, PresetDefinition> = {
     label: 'Morning Light',
     adjustments: {
       temperature: 12,
-      exposure: 0.3,
-      highlights: 8,
-      shadows: 20,
+      exposure: 0.12,
+      highlights: -12,
+      shadows: 16,
       contrast: -6,
       vibrance: 10,
     },
@@ -250,8 +251,9 @@ export function formatRegionLabel(region: RegionSpec): string {
       .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
       .join(' ');
   }
-  if (region.type === 'semantic') {
-    return region.target.charAt(0).toUpperCase() + region.target.slice(1);
+  if (region.type === 'semantic' || region.type === 'object') {
+    const name = region.type === 'object' ? region.query : region.target;
+    return name.charAt(0).toUpperCase() + name.slice(1);
   }
   const left = formatRegionLabel(region.left);
   const right = formatRegionLabel(region.right);
@@ -274,7 +276,7 @@ function parseSpatialTarget(text: string): SpatialTarget | null {
   if (/\b(left half|left side|left)\b/.test(text)) return 'left_half';
   if (/\b(right half|right side|right)\b/.test(text)) return 'right_half';
   if (/\b(top half|upper half|top side|top)\b/.test(text)) return 'top_half';
-  if (/\b(bottom half|lower half|bottom side|bottom|rocks|rocky foreground|stones|boulders|ground|terrain)\b/.test(text)) return 'bottom_half';
+  if (/\b(bottom half|lower half|bottom side|bottom)\b/.test(text)) return 'bottom_half';
   if (/\b(center|middle)\b/.test(text)) return 'center';
   return null;
 }
@@ -301,45 +303,50 @@ export function extractRegionSpec(
   const rawExcluded = exclusionMatch?.[1] || exclusionMatch?.[2] || exclusionMatch?.[3];
   const excludedWord = (rawExcluded === 'skin' ? 'face' : rawExcluded) as SemanticTarget | undefined;
 
+  // "Keep the red car as it is" / "except the dog"
+  const objectExclusion = exclusionMatch
+    ? null
+    : text.match(/\bkeep(?:ing)?\s+([a-z' -]+?)\s+(?:unchanged|alone|as is|as it is|untouched)\b/) ??
+      text.match(/\b(?:except(?: for)?|excluding|without (?:changing|touching|affecting)|(?:don't|do not) (?:touch|change))\s+([a-z' -]+)/);
+  const excludedObject = objectExclusion ? findObjectMention(objectExclusion[1].replace(/^(?!the\b)/, 'the ')) : null;
+
   // Strip exclusion clause when detecting the primary target region
-  const primaryText = exclusionMatch ? text.replace(exclusionMatch[0], ' ') : text;
+  const matched = exclusionMatch ?? (excludedObject ? objectExclusion : null);
+  const primaryText = matched ? text.replace(matched[0], ' ') : text;
 
   const hasSelectionRef = /\b(selection|selected|this area|masked)\b/.test(primaryText);
+  const pointsAtSomething =
+    /\b(this|that|these|those|it|them)\b/.test(primaryText) && !/\b(this|that)\s+(photo|image|picture|pic|shot)\b/.test(primaryText);
+  const object = findObjectMention(primaryText);
   const semantic = parseSemanticTarget(primaryText);
   const spatial = parseSpatialTarget(primaryText);
+  const plural = /\b(people|persons|faces|everyone|everybody)\b/.test(primaryText);
 
   let primary: RegionSpec;
-  if (hasSelectionRef && hasActiveSelection) {
+  if (hasActiveSelection && (hasSelectionRef || (pointsAtSomething && !semantic && !spatial))) {
     primary = { type: 'global', target: 'current_selection' };
-  } else if (semantic && spatial) {
-    primary = {
-      type: 'combined',
-      op: 'intersect',
-      left: { type: 'semantic', target: semantic },
-      right: { type: 'spatial', target: spatial },
-    };
-  } else if (semantic) {
-    primary = { type: 'semantic', target: semantic };
-  } else if (spatial) {
-    primary = { type: 'spatial', target: spatial };
-  } else if (hasSelectionRef && !hasActiveSelection) {
-    primary = { type: 'global', target: 'entire_image' };
   } else {
-    primary = { type: 'global', target: 'entire_image' };
+    const named: RegionSpec | null = object
+      ? { type: 'object', query: object.query, ...(object.plural && { plural: true }) }
+      : semantic
+        ? { type: 'semantic', target: semantic, ...(plural && { plural: true }) }
+        : null;
+    if (named && spatial) {
+      primary = { type: 'combined', op: 'intersect', left: named, right: { type: 'spatial', target: spatial } };
+    } else {
+      primary = named ?? (spatial ? { type: 'spatial', target: spatial } : { type: 'global', target: 'entire_image' });
+    }
   }
 
-  if (excludedWord) {
-    const excludedSpec: RegionSpec = { type: 'semantic', target: excludedWord };
-    // Avoid excluding the exact same region from itself
-    if (!(primary.type === 'semantic' && primary.target === excludedWord)) {
-      const combined: RegionSpec = {
-        type: 'combined',
-        op: 'exclude',
-        left: primary,
-        right: excludedSpec,
-      };
-      return { region: combined, label: formatRegionLabel(combined) };
-    }
+  const excludedSpec: RegionSpec | null = excludedWord
+    ? { type: 'semantic', target: excludedWord }
+    : excludedObject
+      ? { type: 'object', query: excludedObject.query, ...(excludedObject.plural && { plural: true }) }
+      : null;
+  // Avoid excluding the exact same region from itself
+  if (excludedSpec && formatRegionLabel(primary) !== formatRegionLabel(excludedSpec)) {
+    const combined: RegionSpec = { type: 'combined', op: 'exclude', left: primary, right: excludedSpec };
+    return { region: combined, label: formatRegionLabel(combined) };
   }
 
   return { region: primary, label: formatRegionLabel(primary) };
@@ -711,7 +718,7 @@ export function parseConversationalCommand(
     parameters.saturation = -Math.round(15 * mag);
     parameters.contrast = -Math.round(8 * mag);
     ops.push(`Saturation ${parameters.saturation}`, `Contrast ${parameters.contrast}`);
-  } else if (/\b(saturat|vibran|vivid|colorful|richer)\b/.test(text) || (/\bpop\b/.test(text) && parameters.vibrance === undefined)) {
+  } else if (/\b(saturat(?:e|ed|ion)?|vibran(?:t|ce)?|vivid|colorful|richer)\b/.test(text) || (/\bpop\b/.test(text) && parameters.vibrance === undefined)) {
     const reduce = /\b(reduce|desaturate|less|muted|lower)\b/.test(text);
     if (/\b(vibran|richer)\b/.test(text)) {
       parameters.vibrance = (reduce ? -1 : 1) * Math.round(26 * mag);

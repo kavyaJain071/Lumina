@@ -16,11 +16,29 @@ function blendModeToCompositeOp(mode: BlendMode): GlobalCompositeOperation {
   }
 }
 
+const canvasIds = new WeakMap<HTMLCanvasElement, number>();
+let nextCanvasId = 1;
+
+function getCanvasId(canvas: HTMLCanvasElement | undefined): number {
+  if (!canvas) return 0;
+  let id = canvasIds.get(canvas);
+  if (!id) {
+    id = nextCanvasId++;
+    canvasIds.set(canvas, id);
+  }
+  return id;
+}
+
+/** Keys AI mask and analysis caches, so it must change whenever the layer's pixels move. */
 export function getLayerStateSignature(doc: DocumentTab, layerId: string): string {
   const ops = (doc.aiOperations ?? []).filter(
     (op) => op.enabled && !op.conversational?.isPreview && op.targetLayerId === layerId
   );
-  return `${layerId}:${ops.map((o) => `${o.id}@${o.activeVariantIndex}`).join(',')}`;
+  const layer = doc.layers.find((l) => l.id === layerId);
+  const geometry = layer
+    ? [getCanvasId(layer.canvas), layer.x, layer.y, layer.width, layer.height, layer.rotation ?? 0, +!!layer.flipX, +!!layer.flipY].join(',')
+    : '';
+  return `${layerId}:${doc.width}x${doc.height}:${geometry}:${ops.map((o) => `${o.id}@${o.activeVariantIndex}`).join(',')}`;
 }
 
 /**
@@ -172,7 +190,9 @@ export function getWorkingLayerCanvas(doc: DocumentTab, layer: Layer): HTMLCanva
     }
     const variant = op.variants[op.activeVariantIndex];
     if (variant) {
+      ctx.globalAlpha = op.opacity ?? 1;
       ctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
+      ctx.globalAlpha = 1;
     }
   }
   return out;
@@ -341,7 +361,9 @@ export function compositeDocument(
         }
         const variant = op.variants[op.activeVariantIndex];
         if (!variant) continue;
+        sctx.globalAlpha = op.opacity ?? 1;
         sctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
+        sctx.globalAlpha = 1;
       }
     }
 

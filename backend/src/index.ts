@@ -246,7 +246,7 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
-        signal: AbortSignal.timeout(65000),
+        signal: AbortSignal.timeout(95000),
       });
       const data = await r.json();
       res.status(r.status).json(data);
@@ -286,6 +286,24 @@ export function createApp(sessionTtlMs = 30 * 60_000) {
     } catch (err) {
       res.status(503).json({
         error: 'Python AI segmentation service (SAM) is unavailable',
+        details: String(err),
+      });
+    }
+  });
+
+  app.post('/api/ai/locate', async (req, res) => {
+    try {
+      const r = await fetch(`${AI_SERVICE_URL}/locate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+        signal: AbortSignal.timeout(180000),
+      });
+      const data = await r.json();
+      res.status(r.status).json(data);
+    } catch (err) {
+      res.status(503).json({
+        error: 'The AI service that finds objects is unavailable',
         details: String(err),
       });
     }

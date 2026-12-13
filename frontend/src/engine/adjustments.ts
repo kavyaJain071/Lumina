@@ -25,6 +25,30 @@ function clamp255(v: number): number {
 
 type ColorComponents = [number, number, number];
 
+/** Linear light where the curve starts compressing highlights. */
+const SHOULDER = 0.5;
+
+const toLinear = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+const toSrgb = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+
+/**
+ * A lookup table that multiplies light by `gain`, as a camera's exposure or white
+ * balance does. Black stays black, and bright values ease into white instead of clipping.
+ */
+function lightTable(gain: number): Float64Array {
+  const table = new Float64Array(256);
+  const slope = (gain - SHOULDER) / (1 - SHOULDER);
+  for (let v = 0; v < 256; v++) {
+    let light = toLinear(v / 255) * gain;
+    if (gain > 1 && light > SHOULDER) {
+      const t = (light - SHOULDER) / (gain - SHOULDER);
+      light = SHOULDER + (1 - SHOULDER) * ((slope * t) / (1 + (slope - 1) * t));
+    }
+    table[v] = toSrgb(Math.min(1, light)) * 255;
+  }
+  return table;
+}
+
 function rgbToHsl(r: number, g: number, b: number, color: ColorComponents): void {
   r /= 255;
   g /= 255;
@@ -93,7 +117,6 @@ export function applyBasicAdjustmentsToImageData(
   const data = imageData.data;
   const len = data.length;
 
-  const exposureMul = Math.pow(2, adj.exposure);
   const brightnessOffset = (adj.brightness / 100) * 128;
   const contrastFactor =
     adj.contrast === 0 ? 1 : (259 * (adj.contrast * 2.55 + 255)) / (255 * (259 - adj.contrast * 2.55));
@@ -104,15 +127,20 @@ export function applyBasicAdjustmentsToImageData(
   const levelsSpan = whitePt - blackPt;
   const invLevelsMid = 1 / Math.max(0.1, adj.levelsMid);
 
-  const tempShift = (adj.temperature / 100) * 45;
-  const tintShift = (adj.tint / 100) * 45;
+  // One stop of the slider moves midtones about as far as it did before these
+  // were computed in linear light.
+  const exposureGain = Math.pow(2, adj.exposure * 2.2);
+  const warmth = (adj.temperature / 100) * 0.9;
+  const tint = (adj.tint / 100) * 0.9;
   const hueShift = adj.hue / 360;
   const satFactor = adj.saturation / 100;
   const vibFactor = adj.vibrance / 100;
   const hlFactor = adj.highlights / 100;
   const shFactor = adj.shadows / 100;
-  const hasExposure = adj.exposure !== 0;
-  const hasTemperatureOrTint = adj.temperature !== 0 || adj.tint !== 0;
+  const hasLight = adj.exposure !== 0 || adj.temperature !== 0 || adj.tint !== 0;
+  const redTable = hasLight ? lightTable(exposureGain * Math.pow(2, warmth)) : null;
+  const greenTable = hasLight ? lightTable(exposureGain * Math.pow(2, tint)) : null;
+  const blueTable = hasLight ? lightTable(exposureGain * Math.pow(2, -warmth)) : null;
   const hasLevels = blackPt > 0 || whitePt < 255 || Math.abs(adj.levelsMid - 1) > 0.001;
   const hasBrightness = adj.brightness !== 0;
   const hasContrast = adj.contrast !== 0;
@@ -134,18 +162,11 @@ export function applyBasicAdjustmentsToImageData(
     let g = origG;
     let b = origB;
 
-    // 1. Exposure
-    if (hasExposure) {
-      r *= exposureMul;
-      g *= exposureMul;
-      b *= exposureMul;
-    }
-
-    // 2. Temperature & Tint
-    if (hasTemperatureOrTint) {
-      r += tempShift;
-      b -= tempShift;
-      g += tintShift;
+    // 1-2. Exposure, temperature and tint, in linear light
+    if (redTable) {
+      r = redTable[origR];
+      g = greenTable![origG];
+      b = blueTable![origB];
     }
 
     // 3. Levels (black/mid/white)

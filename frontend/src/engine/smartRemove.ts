@@ -465,7 +465,7 @@ export interface SamSegmentationResponse {
   candidates: SamCandidate[];
 }
 
-async function pngBase64ToMaskUint8(
+export async function pngBase64ToMaskUint8(
   pngBase64: string,
   width: number,
   height: number
@@ -548,6 +548,143 @@ export async function segmentWithSam(opts: {
   };
 }
 
+interface InpaintResponse {
+  route?: string;
+  modelUsed?: string;
+  region: { x: number; y: number; width: number; height: number };
+  inferenceResolution?: { width: number; height: number };
+  processingTimeMs?: number;
+  patchPngBase64: string;
+  aiFootprintEstimate?: string;
+  fallbackReason?: string;
+  barelyChanged?: boolean;
+}
+
+interface InpaintRun {
+  json: InpaintResponse;
+  engineName: string;
+  patchCanvas: HTMLCanvasElement;
+  elapsedMs: number;
+}
+
+/** 'yes' once the person agrees, for this browser tab, to use the borrowed GPU. */
+export const GPU_CONSENT_KEY = 'lumina-gpu-consent';
+
+async function requestInpaint(body: object, signal?: AbortSignal): Promise<InpaintRun> {
+  const allowRemoteGpu =
+    typeof sessionStorage !== 'undefined' && sessionStorage.getItem(GPU_CONSENT_KEY) === 'yes';
+  const t0 = performance.now();
+  const res = await fetch('/api/ai/inpaint', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({ ...body, allowRemoteGpu }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      errBody.error ||
+        errBody.detail ||
+        `Inpainting failed (${res.status}). Ensure Python ai-service is running on port 8000.`
+    );
+  }
+
+  const json = (await res.json()) as InpaintResponse;
+  let engineName = 'LaMa';
+  if (json.route === 'sdxl') engineName = 'SDXL';
+  if (json.route === 'stability') engineName = 'Stability AI';
+
+  const patchImg = new Image();
+  await new Promise<void>((resolve, reject) => {
+    patchImg.onload = () => resolve();
+    patchImg.onerror = () => reject(new Error('Failed to decode inpainting patch PNG'));
+    patchImg.src = `data:image/png;base64,${json.patchPngBase64}`;
+  });
+
+  const patchCanvas = document.createElement('canvas');
+  patchCanvas.width = json.region.width;
+  patchCanvas.height = json.region.height;
+  patchCanvas.getContext('2d')!.drawImage(patchImg, 0, 0, json.region.width, json.region.height);
+
+  const elapsedMs = json.processingTimeMs || Math.max(1, Math.round(performance.now() - t0));
+  return { json, engineName, patchCanvas, elapsedMs };
+}
+
+export interface GenerativeEditOptions {
+  layerCanvas: HTMLCanvasElement;
+  layerId: string;
+  mask: Uint8Array;
+  kind: 'replace' | 'add' | 'restyle';
+  prompt: string;
+  label: string;
+  signal?: AbortSignal;
+  /** Called when the model left the area looking almost as it was. */
+  onBarelyChanged?: () => void;
+}
+
+/** Creates new pixels with the diffusion model. There is no fallback: LaMa cannot follow a prompt. */
+export async function runGenerativeEdit(opts: GenerativeEditOptions): Promise<AiEditOperation> {
+  const { layerCanvas, mask, kind, prompt } = opts;
+  const { width, height } = layerCanvas;
+  const validation = validateMaskForInpaint(mask, width, height);
+  if (kind !== 'restyle' && !validation.valid) throw new Error(validation.error || 'Invalid mask');
+
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = width;
+  maskCanvas.height = height;
+  const mctx = maskCanvas.getContext('2d')!;
+  const image = mctx.createImageData(width, height);
+  for (let i = 0; i < mask.length; i++) {
+    image.data.fill(mask[i], i * 4, i * 4 + 3);
+    image.data[i * 4 + 3] = 255;
+  }
+  mctx.putImageData(image, 0, 0);
+
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const { json, patchCanvas, elapsedMs } = await requestInpaint(
+    {
+      imageBase64: layerCanvas.toDataURL('image/png'),
+      maskBase64: maskCanvas.toDataURL('image/png'),
+      dilation: 0,
+      feather: kind === 'restyle' ? 0 : 4,
+      mode: 'quality',
+      task: kind,
+      prompt,
+      seed,
+    },
+    opts.signal
+  );
+  if (json.barelyChanged) opts.onBarelyChanged?.();
+  const size = json.inferenceResolution ?? json.region;
+  return {
+    id: crypto.randomUUID(),
+    kind,
+    operationName: opts.label,
+    prompt,
+    enabled: true,
+    targetLayerId: opts.layerId,
+    region: json.region,
+    maskData: new Uint8Array(mask),
+    maskPreviewUrl: createMaskPreviewDataUrl(mask, width, height),
+    maskAreaPercent: validation.areaPercent,
+    segmentationMethod: 'Confirmed by you',
+    inpaintingModel: json.modelUsed ?? 'SDXL',
+    processingMode: 'quality',
+    parameters: { dilation: 0, feather: 4, includeShadow: false },
+    seed,
+    processingTimeMs: elapsedMs,
+    resolutionProcessed: `${size.width}×${size.height}px`,
+    isGenerative: true,
+    aiFootprintEstimate: json.aiFootprintEstimate ?? 'Generative AI on GPU',
+    status: 'completed',
+    variants: [{ id: crypto.randomUUID(), seed, label: 'Result', patchCanvas }],
+    activeVariantIndex: 0,
+    createdAt: Date.now(),
+    ...(kind === 'restyle' && { opacity: 1 }),
+  };
+}
+
 export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promise<AiEditOperation> {
   const { layerCanvas, selection, mode, dilation, feather, includeShadow, signal, onProgress } = opts;
   const docW = layerCanvas.width;
@@ -593,54 +730,40 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
   }
 
   const baseSeed = Math.floor(Math.random() * 1_000_000);
-  const t0 = performance.now();
-  onProgress?.(45, 'Running inpainting...');
-
-  const res = await fetch('/api/ai/inpaint', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal,
-    body: JSON.stringify({
-      imageBase64: layerCanvas.toDataURL('image/png'),
-      maskBase64: maskCanvas.toDataURL('image/png'),
-      dilation: 0,
-      feather: 0,
-      mode,
-      seed: baseSeed,
-    }),
-  });
-
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error(
-      errBody.error ||
-        errBody.detail ||
-        `Inpainting failed (${res.status}). Ensure Python ai-service is running on port 8000.`
+  const count = Math.max(1, Math.min(3, Math.round(opts.variantCount)));
+  const imageBase64 = layerCanvas.toDataURL('image/png');
+  const maskBase64 = maskCanvas.toDataURL('image/png');
+  const runs: InpaintRun[] = [];
+  let requestMode = mode;
+  for (let i = 0; i < count; i++) {
+    onProgress?.(
+      45 + Math.round((45 * i) / count),
+      count > 1 ? `Running inpainting (${i + 1}/${count})...` : 'Running inpainting...'
     );
+    try {
+      const run = await requestInpaint(
+        { imageBase64, maskBase64, dilation: 0, feather: 0, mode: requestMode, seed: baseSeed + i, variantIndex: i },
+        signal
+      );
+      runs.push(run);
+      // Do not retry an engine that already failed for this edit.
+      if (run.json.fallbackReason) requestMode = 'balanced';
+    } catch (err) {
+      // Keep finished variants if a later one fails. Cancelling discards the edit.
+      if (signal?.aborted || runs.length === 0) throw err;
+      break;
+    }
   }
 
-  const json = await res.json();
-  const region = json.region as { x: number; y: number; width: number; height: number };
-  let engineName = 'LaMa';
-  if (json.route === 'sdxl') engineName = 'SDXL';
-  if (json.route === 'stability') engineName = 'Stability AI';
-  const modelUsed = json.modelUsed || engineName;
+  const { json, engineName } = runs[0];
+  const region = json.region;
+  const engines = [...new Set(runs.map((run) => run.json.modelUsed || run.engineName))].join(' / ');
+  const fallbackReason = runs.find((run) => run.json.fallbackReason)?.json.fallbackReason;
   const processedSize = json.inferenceResolution ?? region;
-
-  const patchImg = new Image();
-  await new Promise<void>((resolve, reject) => {
-    patchImg.onload = () => resolve();
-    patchImg.onerror = () => reject(new Error('Failed to decode inpainting patch PNG'));
-    patchImg.src = `data:image/png;base64,${json.patchPngBase64}`;
-  });
-
-  const patchCanvas = document.createElement('canvas');
-  patchCanvas.width = region.width;
-  patchCanvas.height = region.height;
-  patchCanvas.getContext('2d')!.drawImage(patchImg, 0, 0, region.width, region.height);
+  const footprint = json.aiFootprintEstimate || '~0.015 g CO2eq (Local LaMa)';
 
   onProgress?.(95, 'Finalizing non-destructive edit...');
-  const processingTimeMs = json.processingTimeMs || Math.max(1, Math.round(performance.now() - t0));
+  const processingTimeMs = runs.reduce((total, run) => total + run.elapsedMs, 0);
 
   return {
     id: crypto.randomUUID(),
@@ -655,23 +778,21 @@ export async function runSmartRemovePipeline(opts: RunSmartRemoveOptions): Promi
     maskAreaPercent: validation.areaPercent,
     segmentationMethod: opts.segmentationMethod,
     confidence: opts.confidence,
-    inpaintingModel: json.fallbackReason ? `${modelUsed} · ${json.fallbackReason}` : modelUsed,
+    inpaintingModel: fallbackReason ? `${engines} · ${fallbackReason}` : engines,
     processingMode: mode,
     parameters: { dilation, feather, includeShadow },
     seed: baseSeed,
     processingTimeMs,
     resolutionProcessed: `${processedSize.width}×${processedSize.height}px`,
     isGenerative: true,
-    aiFootprintEstimate: json.aiFootprintEstimate || '~0.015 g CO2eq (Local LaMa)',
+    aiFootprintEstimate: runs.length > 1 ? `${runs.length} fills, each ${footprint}` : footprint,
     status: 'completed',
-    variants: [
-      {
-        id: crypto.randomUUID(),
-        seed: baseSeed,
-        patchCanvas,
-        label: `${engineName} Output`,
-      },
-    ],
+    variants: runs.map((run, i) => ({
+      id: crypto.randomUUID(),
+      seed: baseSeed + i,
+      patchCanvas: run.patchCanvas,
+      label: runs.length > 1 ? `${run.engineName} ${i + 1}` : `${run.engineName} Output`,
+    })),
     activeVariantIndex: 0,
     createdAt: Date.now(),
   };

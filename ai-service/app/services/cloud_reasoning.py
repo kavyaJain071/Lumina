@@ -19,6 +19,14 @@ def _extract_json(text: str) -> dict | None:
         return None
 
 
+def cloud_reader() -> str | None:
+    """The cloud provider that would read a request now, if any."""
+    for provider in ("gemini", "groq", "openrouter"):
+        if provider_manager.is_provider_allowed(provider, "reasoning")[0]:
+            return provider
+    return None
+
+
 def try_cloud_reasoning(
     command: str,
     system_prompt: str,
@@ -37,7 +45,11 @@ def try_cloud_reasoning(
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": f"{system_prompt}\nUser command: {command}"}]}],
-            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 450},
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 800,
+                "responseMimeType": "application/json",
+            },
         }
         try:
             with httpx.Client(timeout=12.0) as client:

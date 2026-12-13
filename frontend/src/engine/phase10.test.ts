@@ -59,11 +59,11 @@ describe('Phase 10: Natural-Language Visual Intent & 8-Prompt Verification', () 
     expect(plan.operations[0].parameters.temperature).toBeGreaterThan(0);
   });
 
-  it('Test 4: "Make the sunlight stronger on the rocks." targets rocky foreground (bottom_half)', () => {
+  it('Test 4: "Make the sunlight stronger on the rocks." targets the rocks by name', () => {
     const plan = planConversationalOperations('Make the sunlight stronger on the rocks.');
     expect(plan.action).toBe('plan');
     expect(plan.operations).toHaveLength(1);
-    expect(plan.operations[0].region).toEqual({ type: 'spatial', target: 'bottom_half' });
+    expect(plan.operations[0].region).toEqual({ type: 'object', query: 'rocks', plural: true });
     expect(plan.operations[0].parameters.exposure).toBeGreaterThan(0);
   });
 
@@ -74,7 +74,7 @@ describe('Phase 10: Natural-Language Visual Intent & 8-Prompt Verification', () 
     expect(plan.operations[0].region).toEqual({
       type: 'combined',
       op: 'exclude',
-      left: { type: 'semantic', target: 'person' },
+      left: { type: 'semantic', target: 'person', plural: true },
       right: { type: 'semantic', target: 'background' },
     });
     expect(plan.operations[0].parameters.exposure).toBeGreaterThan(0);

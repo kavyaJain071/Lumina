@@ -4,12 +4,17 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - SLM_ENABLED=${SLM_ENABLED:-true}
+      # Off by default: without a GPU the model takes over a minute or answers wrongly.
+      - SLM_ENABLED=${SLM_ENABLED:-false}
+      # The accelerated downloader can stall on slow connections.
+      - HF_HUB_DISABLE_XET=1
+      - GPU_SERVICE_URL=${GPU_SERVICE_URL:-}
+      - GPU_SERVICE_TOKEN=${GPU_SERVICE_TOKEN:-}
       - SLM_PROVIDER=${SLM_PROVIDER:-transformers}
-      - SLM_MODEL_ID=${SLM_MODEL_ID:-Qwen/Qwen2.5-0.5B-Instruct}
-      - LUMINA_AI_MODE=${LUMINA_AI_MODE:-free_cloud}
+      - SLM_MODEL_ID=${SLM_MODEL_ID:-Qwen/Qwen2.5-1.5B-Instruct}
+      - LUMINA_AI_MODE=${LUMINA_AI_MODE:-local_only}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_VISION_ENABLED=${GEMINI_VISION_ENABLED:-true}
+      - GEMINI_VISION_ENABLED=${GEMINI_VISION_ENABLED:-false}
       - GEMINI_VISION_MODEL=${GEMINI_VISION_MODEL:-gemini-3.5-flash-lite}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GROQ_MODEL_ID=${GROQ_MODEL_ID:-llama-3.3-70b-versatile}
@@ -40,3 +45,4 @@ services:
 
 volumes:
   ai_models_cache:
+    name: lumina_ai_models_cache

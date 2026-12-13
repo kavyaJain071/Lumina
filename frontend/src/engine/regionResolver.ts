@@ -1,5 +1,12 @@
-import { segmentWithSam } from './smartRemove';
-import { RegionSpec, SelectionState, SemanticTarget, SpatialTarget } from './types';
+import {
+  LocatedInstance,
+  LocateResult,
+  locateObjects,
+  LocateUnavailableError,
+  pickInstances,
+  RegionNotFoundError,
+} from './locate';
+import { RegionSpec, SelectionState, SpatialTarget } from './types';
 
 export interface ResolvedRegionResult {
   mask: Uint8Array;
@@ -10,10 +17,10 @@ export interface ResolvedRegionResult {
   cacheHit: boolean;
 }
 
-const semanticMaskCache = new Map<string, { mask: Uint8Array; usedAiModel: boolean; modelUsed?: string; method: string }>();
+const locateCache = new Map<string, LocateResult>();
 
 export function clearRegionMaskCache(): void {
-  semanticMaskCache.clear();
+  locateCache.clear();
 }
 
 function clamp255(v: number): number {
@@ -119,161 +126,121 @@ export function combineRegionMasks(
 }
 
 /**
- * Fast parametric heuristic fallback when SAM is offline or unavailable.
+ * Colour and position guess for the sky, used only when the AI service is offline.
+ * Other things are never guessed: editing the wrong area is worse than saying so.
  */
-function createHeuristicSemanticMask(
-  layerCanvas: HTMLCanvasElement,
-  target: SemanticTarget
-): Uint8Array {
+function createHeuristicSkyMask(layerCanvas: HTMLCanvasElement): Uint8Array {
   const w = layerCanvas.width;
   const h = layerCanvas.height;
-  const ctx = layerCanvas.getContext('2d')!;
-  const data = ctx.getImageData(0, 0, w, h).data;
+  const data = layerCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
   const mask = new Uint8Array(w * h);
-
-  if (target === 'sky') {
-    for (let y = 0; y < h; y++) {
-      const ny = y / h;
-      const posWeight = 1 - smoothstep(0.35, 0.68, ny);
-      if (posWeight <= 0.01) continue;
-      const row = y * w;
-      for (let x = 0; x < w; x++) {
-        const p = (row + x) * 4;
-        const r = data[p];
-        const g = data[p + 1];
-        const b = data[p + 2];
-        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-        const blueBias = b >= r - 15 ? 1 : 0.45;
-        const brightBias = smoothstep(0.22, 0.55, lum);
-        mask[row + x] = clamp255(posWeight * (0.4 + 0.6 * brightBias) * blueBias * 255);
-      }
-    }
-    return mask;
-  }
-
-  if (target === 'face') {
-    for (let y = 0; y < h; y++) {
-      const ny = y / h;
-      const row = y * w;
-      for (let x = 0; x < w; x++) {
-        const nx = x / w;
-        const p = (row + x) * 4;
-        const r = data[p];
-        const g = data[p + 1];
-        const b = data[p + 2];
-        const isSkin = r > 80 && g > 45 && b > 25 && r > g && r > b && Math.abs(r - g) > 12;
-        const centerDist = Math.hypot((nx - 0.5) / 0.35, (ny - 0.38) / 0.35);
-        const spatial = 1 - smoothstep(0.6, 1.2, centerDist);
-        mask[row + x] = clamp255((isSkin ? 0.9 : 0.25) * spatial * 255);
-      }
-    }
-    return mask;
-  }
-
-  // Subject / Person / Foreground: center-weighted salient region; Background = inverse
-  const isBg = target === 'background';
   for (let y = 0; y < h; y++) {
-    const ny = (y + 0.5) / h;
+    const posWeight = 1 - smoothstep(0.35, 0.68, y / h);
+    if (posWeight <= 0.01) continue;
     const row = y * w;
     for (let x = 0; x < w; x++) {
-      const nx = (x + 0.5) / w;
-      const dist = Math.hypot((nx - 0.5) / 0.34, (ny - 0.52) / 0.38);
-      const fg = 1 - smoothstep(0.55, 1.05, dist);
-      mask[row + x] = clamp255((isBg ? 1 - fg : fg) * 255);
+      const p = (row + x) * 4;
+      const lum = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) / 255;
+      const blueBias = data[p + 2] >= data[p] - 15 ? 1 : 0.45;
+      mask[row + x] = clamp255(posWeight * (0.4 + 0.6 * smoothstep(0.22, 0.55, lum)) * blueBias * 255);
     }
   }
   return mask;
 }
 
-async function resolveSemanticMask(
+function unionMasks(instances: LocatedInstance[], length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (const { mask } of instances) {
+    for (let i = 0; i < length; i++) if (mask[i] > out[i]) out[i] = mask[i];
+  }
+  return out;
+}
+
+type NamedRegion = Extract<RegionSpec, { type: 'semantic' | 'object' }>;
+
+/** Things that come one at a time, so a position picks one instead of cutting it. */
+function isCountable(spec: RegionSpec): boolean {
+  if (spec.type === 'object') return true;
+  return spec.type === 'semantic' && (spec.target === 'person' || spec.target === 'face');
+}
+
+async function resolveNamedRegion(
+  spec: NamedRegion,
   layerCanvas: HTMLCanvasElement,
   stateKey: string,
-  target: SemanticTarget,
-  signal?: AbortSignal
-): Promise<{ mask: Uint8Array; usedAiModel: boolean; modelUsed?: string; method: string; cacheHit: boolean }> {
+  signal?: AbortSignal,
+  position?: SpatialTarget
+): Promise<ResolvedRegionResult> {
   const w = layerCanvas.width;
   const h = layerCanvas.height;
-  const cacheKey = `${stateKey}:${w}x${h}:${target}`;
-  const cached = semanticMaskCache.get(cacheKey);
-  if (cached) {
-    return { ...cached, mask: new Uint8Array(cached.mask), cacheHit: true };
-  }
+  const target = spec.type === 'semantic' ? spec.target : undefined;
+  const inverted = target === 'background';
+  const query =
+    spec.type === 'object' ? spec.query
+    : target === 'background' || target === 'foreground' || target === 'subject' ? 'subject'
+    : spec.target;
+  const cacheKey = `${stateKey}:${w}x${h}:${query}`;
 
-  // Background reuses inverse of subject mask if cached
-  if (target === 'background') {
-    const subjKey = `${stateKey}:${w}x${h}:subject`;
-    const subjCached = semanticMaskCache.get(subjKey);
-    if (subjCached) {
-      const inv = new Uint8Array(subjCached.mask.length);
-      for (let i = 0; i < inv.length; i++) inv[i] = 255 - subjCached.mask[i];
-      semanticMaskCache.set(cacheKey, {
-        mask: inv,
-        usedAiModel: subjCached.usedAiModel,
-        modelUsed: subjCached.modelUsed,
-        method: `${subjCached.method} (Inverted Subject)`,
-      });
+  let found = locateCache.get(cacheKey);
+  const cacheHit = Boolean(found);
+  if (!found) {
+    try {
+      found = await locateObjects(layerCanvas, query, signal);
+      locateCache.set(cacheKey, found);
+    } catch (err) {
+      if (!(err instanceof LocateUnavailableError) || target !== 'sky') throw err;
       return {
-        mask: new Uint8Array(inv),
-        usedAiModel: subjCached.usedAiModel,
-        modelUsed: subjCached.modelUsed,
-        method: `${subjCached.method} (Inverted Subject)`,
-        cacheHit: true,
+        mask: createHeuristicSkyMask(layerCanvas),
+        label: 'sky (approximate)',
+        usedAiModel: false,
+        method: 'Colour guess (AI service offline)',
+        cacheHit: false,
       };
     }
   }
 
-  // Try Phase 3 SAM service first for genuine AI semantic segmentation
-  try {
-    let points: { x: number; y: number; label: 1 | 0 }[];
-    if (target === 'sky') {
-      points = [
-        { x: Math.round(w * 0.5), y: Math.round(h * 0.14), label: 1 },
-        { x: Math.round(w * 0.25), y: Math.round(h * 0.14), label: 1 },
-        { x: Math.round(w * 0.5), y: Math.round(h * 0.78), label: 0 },
-      ];
-    } else if (target === 'face') {
-      points = [{ x: Math.round(w * 0.5), y: Math.round(h * 0.34), label: 1 }];
-    } else {
-      // subject / person / foreground / background (via inverted subject)
-      points = [
-        { x: Math.round(w * 0.5), y: Math.round(h * 0.5), label: 1 },
-        { x: Math.round(w * 0.05), y: Math.round(h * 0.05), label: 0 },
-      ];
-    }
+  // The sky and the main subject are one region even when detected in pieces.
+  const wholeRegion = query === 'subject' || query === 'sky';
+  const chosen = wholeRegion
+    ? found.instances
+    : pickInstances(found.instances, { query, plural: spec.plural, position, instance: spec.instance });
+  if (chosen.length === 0) throw new RegionNotFoundError(query);
 
-    const samRes = await segmentWithSam({ layerCanvas, points, signal });
-    const best = samRes.candidates[0];
-    if (best && best.mask.length === w * h) {
-      let finalMask = best.mask;
-      if (target === 'background') {
-        const inv = new Uint8Array(best.mask.length);
-        for (let i = 0; i < inv.length; i++) inv[i] = 255 - best.mask[i];
-        finalMask = inv;
-      }
-      const entry = {
-        mask: finalMask,
-        usedAiModel: true,
-        modelUsed: `${samRes.modelUsed} (${samRes.device})`,
-        method: target === 'background' ? 'SAM Inverted Subject Mask' : 'SAM Semantic Mask',
-      };
-      semanticMaskCache.set(cacheKey, entry);
-      return { ...entry, mask: new Uint8Array(finalMask), cacheHit: false };
-    }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    // Fall back gracefully to local heuristic mask if AI service is unavailable
+  const mask = unionMasks(chosen, w * h);
+  if (inverted) {
+    for (let i = 0; i < mask.length; i++) mask[i] = 255 - mask[i];
   }
-
-  const fallbackMask = createHeuristicSemanticMask(layerCanvas, target);
-  const entry = {
-    mask: fallbackMask,
-    usedAiModel: false,
-    method: 'Local Spatial/Color Heuristic (Fallback)',
+  return {
+    mask,
+    label: target ?? query,
+    usedAiModel: true,
+    modelUsed: `${found.modelUsed} (${found.device})`,
+    method: inverted ? 'Detected subject, inverted' : 'Detected and segmented by name',
+    cacheHit,
   };
-  semanticMaskCache.set(cacheKey, entry);
-  return { ...entry, mask: new Uint8Array(fallbackMask), cacheHit: false };
+}
+
+/** A spatial mask measured across the region's own extent: "left half of the sky". */
+function spatialWithin(region: Uint8Array, width: number, height: number, target: SpatialTarget): Uint8Array {
+  let minX = width, minY = height, maxX = -1, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (region[y * width + x] <= 127) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < 0) return new Uint8Array(width * height);
+  const boxWidth = maxX - minX + 1;
+  const boxHeight = maxY - minY + 1;
+  const local = createSpatialMask(boxWidth, boxHeight, target);
+  const out = new Uint8Array(width * height);
+  for (let y = 0; y < boxHeight; y++) {
+    out.set(local.subarray(y * boxWidth, (y + 1) * boxWidth), (minY + y) * width + minX);
+  }
+  return out;
 }
 
 /**
@@ -332,12 +299,24 @@ export async function resolveRegionToMask(
     };
   }
 
-  if (spec.type === 'semantic') {
-    const res = await resolveSemanticMask(layerCanvas, stateKey, spec.target, signal);
-    return {
-      ...res,
-      label: spec.target,
-    };
+  if (spec.type === 'semantic' || spec.type === 'object') {
+    return resolveNamedRegion(spec, layerCanvas, stateKey, signal);
+  }
+
+  // "The person on the right" picks a person; "left half of the sky" splits the sky.
+  if (spec.op === 'intersect' && spec.right.type === 'spatial') {
+    if (isCountable(spec.left)) {
+      const picked = await resolveNamedRegion(spec.left as NamedRegion, layerCanvas, stateKey, signal, spec.right.target);
+      return { ...picked, label: `${picked.label} (${spec.right.target.replace('_', ' ')})` };
+    }
+    if (spec.left.type === 'semantic') {
+      const base = await resolveNamedRegion(spec.left, layerCanvas, stateKey, signal);
+      return {
+        ...base,
+        mask: combineRegionMasks('intersect', base.mask, spatialWithin(base.mask, w, h, spec.right.target)),
+        label: `${spec.right.target.replace('_', ' ')} of ${base.label}`,
+      };
+    }
   }
 
   // Combined region (intersect, union, exclude)

@@ -1,43 +1,134 @@
-# Lumina Studio — Web-Based Photo Editor (Phase 1)
+# Lumina: edit photos by asking
 
-A modular, non-destructive browser-based photo editor inspired by Photoshop, built with **React + TypeScript** (frontend) and **Node.js + TypeScript** (backend).
+A lightweight, mobile-first AI photo editor that keeps you in control. Type or say what you want
+("brighten only the left half of the sky", "remove the lamp", "make this product photo look like
+morning light"). Built with React + TypeScript, an Express gateway and a FastAPI model service.
 
-## Phase 1 Scope
-- **Workspace**: Dark-themed Photoshop-inspired UI with central canvas, left vertical toolbar, top contextual options bar, right sidebar (Layers, Properties/Adjustments, History, Color), zoom/pan/fit-to-screen, rulers/grid/snapping, drag-and-drop image upload, multiple document tabs, keyboard shortcuts, and project save/autosave.
-- **Layers**: Create, delete, duplicate, rename, reorder, group/ungroup, lock/hide, opacity, blend modes (Normal, Multiply, Screen, Overlay, Soft Light, Hard Light, Color Dodge, Color Burn, Linear Dodge, Linear Burn, Darken, Lighten, Difference, Exclusion, Hue, Saturation, Color, Luminosity), layer thumbnails, merge/flatten, and non-destructive adjustment layers.
-- **Selections**: Rectangular & Elliptical Marquee, Lasso, Polygonal Lasso, Magic Wand (tolerance, contiguous), Select All/Deselect/Invert, Add/Subtract/Intersect modes, Feathering, and marching-ants overlay.
-- **Masking**: Layer masks (reveal all / hide all / from selection), paint on masks (black/white/gray brush with size, hardness, opacity, flow), mask inversion, mask overlay visualization (rubylith), mask density & feathering, and enable/disable mask.
-- **Basic Adjustments**: Non-destructive per-layer & adjustment-layer pixel pipeline for Brightness, Contrast, Exposure, Highlights, Shadows, Saturation, Vibrance, Temperature, Tint, Hue, Gamma, and Levels (black/mid/white points), plus Before/After preview.
-- **Undo / Redo**: Reliable command/snapshot history stack with History panel and `Ctrl+Z` / `Ctrl+Shift+Z` shortcuts.
+## How it works
 
-## Quick Start (Local Development)
+- **Ask.** Tone and lighting edits apply at once, with Undo, Less, More and Adjust on every reply.
+- **Areas are found by name.** Grounding DINO locates "the red car"; SAM outlines it. When two things
+  match, Lumina asks which one. When nothing matches, it changes nothing.
+- **Pixels are only invented after you confirm.** Removal and generated content highlight the area first.
+- **Nothing is destructive.** Every edit is a card that can be changed or removed, pixels outside the
+  area are left exactly as they were, and each reply records the model used, or that none was.
+- **Pro tools** hold the full layer editor: layers, masks, selections, adjustments and history.
 
-### Backend
-```bash
-cd backend
-npm install
-npm run dev
-```
+## Run it
 
-### Frontend
-```bash
-cd frontend
-npm install
-npm run dev
-```
+Only Docker is needed.
 
-### Docker
 ```bash
 docker compose up --build
 ```
 
+Open http://localhost:5173. The first run downloads about 5 GB of models. Photos stay on your computer:
+the default mode is `local_only`.
+
+To develop, with reload on save:
+
+```bash
+docker compose -f docker-compose.dev.yml up
+```
+
+### Tests
+
+```bash
+docker compose -f docker-compose.dev.yml run --rm --no-deps frontend sh -c "npm ci && npx vitest run && npm run bench:commands && npm run build"
+docker compose -f docker-compose.dev.yml run --rm --no-deps backend sh -c "npm ci && npm test && npm run build"
+docker compose -f docker-compose.dev.yml run --rm --no-deps -e SLM_ENABLED=false ai-service python -m pytest -q
+```
+
+## Models
+
+| Task | Model | Where it runs |
+| --- | --- | --- |
+| Find things by name | Grounding DINO tiny | Your computer |
+| Outline them | SAM ViT-B | Your computer |
+| Read requests the rules can't (optional, off by default) | Qwen2.5-1.5B-Instruct | Your computer |
+| Remove objects | Big-LaMa | Your computer |
+| Large or textured removals, new content, restyling | SDXL Inpainting + LCM-LoRA (6 steps) | GPU only |
+
+Licenses are listed in [LICENSES.md](LICENSES.md). No model was trained or fine-tuned for this project.
+
+## Keeping compute low
+
+- Tone, color and light are calculations in the browser, with no model and no invented pixels.
+- A rule-based parser handles requests. The language model is optional and reads only what the parser can't.
+- Models work on a crop around the edit, not the whole photo.
+- LaMa removes small objects on a CPU; diffusion is used only where it makes a visible difference.
+- SDXL takes 6 steps with LCM-LoRA, in half precision, one job at a time.
+
+## Measured on a laptop without a GPU
+
+AMD Ryzen 7 7730U, 16 GB RAM, Docker with 8 GB, sample photos about 1280 × 850. These are single runs, not averages.
+
+| Step | Time |
+| --- | --- |
+| Tone, color, light and presets | Applied in the browser with no model |
+| Find an object by name, first time on a photo | 19 to 24 s |
+| Find another object on the same photo | 10 to 13 s |
+| Remove a lamp (7% of the photo) with LaMa | 12 s, about 180 J (estimated at 15 W) |
+
+The AI service used about 2 GB of memory with Grounding DINO, SAM and LaMa loaded.
+
+**Why the language model is off.** On this hardware Qwen2.5-1.5B took over 80 seconds per request (and about 6.7 GB at peak in int8). Qwen2.5-0.5B answered in 7 to 11 seconds but often wrongly, for example darkening a sky the request asked to liven up. Set `SLM_ENABLED=true` to try it on a stronger machine.
+
+**On a borrowed GPU** (Kaggle Tesla T4, SDXL inpainting with LCM-LoRA, 6 steps), one run each on the sample photos:
+
+| Edit | Total | On the GPU | Peak GPU memory | Energy | Result |
+| --- | --- | --- | --- | --- | --- |
+| Replace the sky (first run, loads the model) | 65 s | 59 s | 5.7 GB | 0.29 Wh | Weak: a pale lavender dusk |
+| Watercolor restyle | 14 s | 8 s | 5.7 GB | 0.10 Wh | Works, loses fine detail |
+| Add a coffee mug (1.7% of the photo) | 8 s | 6 s | 5.5 GB | 0.07 Wh | Failed: no mug appeared |
+| Remove a lamp (10% of the photo) | 13 s | 8 s | 5.6 GB | 0.11 Wh | Lamp gone, a plate-like disc left at its base |
+
+The mug failed because SDXL keeps much of what it is handed. For added objects the area is
+now refilled with its surroundings plus noise and enlarged to 1024 px: four tries of four drew a
+cup or glass (not always a mug), at about 11 s and 0.18 Wh each on the GPU. If the model leaves
+an area nearly unchanged, the reply says so instead of "Done".
+
+Replacements now run at full strength (at 0.99 the first of the six steps is skipped and the old
+content shows through), at about 8 to 10 s and 0.11 to 0.14 Wh. Sunset skies and a potted plant
+swapped for a vase of flowers came out well. Limits seen: night and storm skies stay plain
+gradients, and "a blue curtain" came out olive.
+
+## Gemini for unusual wording (optional)
+
+The built-in rules read every request first. Gemini can read what they cannot, without loading a
+language model on your computer.
+
+1. Create a key at https://aistudio.google.com/apikey.
+2. In `.env` (copy `.env.example` first) set `LUMINA_AI_MODE=free_cloud` and `GEMINI_API_KEY`.
+3. Restart the AI service: `docker compose up -d ai-service` (add `-f docker-compose.dev.yml` in
+   development), then reload the page.
+
+Sent to Google: the text you type, your last three edit requests and a short description of the photo
+(scene, subjects, lighting). The photo itself is sent only if you also set
+`GEMINI_VISION_ENABLED=true`. Google may use free-tier content to improve its products; check the
+current terms. Edits read this way name the model under Details. Tested with `gemini-3.5-flash-lite`.
+
+## Borrowed GPU (optional)
+
+Without one, everything except new content and restyling works, and removals use LaMa.
+
+1. Push your branch to GitHub, or upload the `ai-service` folder to the notebook.
+2. Run [gpu/lumina_gpu.ipynb](gpu/lumina_gpu.ipynb) on a T4.
+3. Put the two printed lines in `.env` (copy `.env.example` first) and run
+   `docker compose up -d ai-service`.
+
+The part of the photo being edited is sent to the notebook, and the app asks before the first time.
+Check the service's current terms first: we have not confirmed that Kaggle or Colab permits a
+temporary public address, and Colab's FAQ restricts web interfaces for content generation on its free
+tier. On your own NVIDIA GPU, no notebook is needed (see below).
+
 ### Verify command accuracy
 
-Run `npm run bench:commands` from `frontend` after installing dependencies. It scores the rule planner on the original 30-command set and a PRD §11.1 set with five ambiguous and five invalid commands. Both sets share the 20 Appendix A commands. The command exits with an error if either score falls below 90%. Browser workflows and the optional SLM have separate acceptance checks.
+Run `npm run bench:commands` from `frontend`. It scores the rule planner on the original 30-command set and a PRD §11.1 set with five ambiguous and five invalid commands. Both sets share the 20 Appendix A commands. The command exits with an error if either score falls below 90%. Browser workflows and the optional SLM have separate acceptance checks.
 
 ### Verify cloud vision
 
-Set `GEMINI_API_KEY` and `GEMINI_VISION_MODEL` in the AI service environment. Use a model available to the test account and set `LUMINA_AI_MODE=free_cloud`. Start Uvicorn from `ai-service` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the project's Python environment.
+Set `GEMINI_API_KEY`, `GEMINI_VISION_MODEL` and `GEMINI_VISION_ENABLED=true` in the AI service environment. Use a model available to the test account and set `LUMINA_AI_MODE=free_cloud`. Start Uvicorn from `ai-service` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the project's Python environment.
 
 With the service running, use PowerShell to send a synthetic or licensed PNG fixture.
 
@@ -48,9 +139,9 @@ Invoke-RestMethod 'http://127.0.0.1:8000/analyze-image' -Method Post -ContentTyp
   Select-Object visionProvider, cacheHit
 ```
 
-Expect `visionProvider` to start with `gemini+opencv` on a successful live request. `/providers/status` reports the provider status and last execution. To repeat in **Local Only**, change the **AI Privacy & Billing Mode** in the editor's **AI** sidebar and expect `local-opencv` for the same fixture.
+Expect `visionProvider` to start with `gemini+opencv` on a successful live request. `/providers/status` reports the provider status and last execution. To repeat in **Local Only**, change the **AI Privacy & Billing Mode** in **Pro tools → AI** and expect `local-opencv` for the same fixture.
 
-### Enable local Quality inpainting
+### SDXL on your own GPU
 
 On the 16 GB demo GPU, use the AI service's Python environment with the CUDA builds of the Torch and torchvision pair in `ai-service/requirements.txt`. Run the setup from `ai-service` with that environment active. The model downloads are a one-time step.
 
@@ -64,7 +155,7 @@ huggingface-cli download latent-consistency/lcm-lora-sdxl \
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Use the same `HF_HOME` for download and serving if you set a custom cache. In the editor, select a region with **Smart Remove**, choose **Quality (HQ Diffusion)**, and apply the removal. The Edit Card shows the engine that ran. If CUDA or the cached weights are unavailable, or if SDXL hits its inference deadline or runs out of GPU memory, the card reports LaMa and the fallback reason. See the [model license register](LICENSES.md).
+Use the same `HF_HOME` for download and serving if you set a custom cache. If CUDA or the cached weights are unavailable, or SDXL times out or runs out of memory, a removal falls back to LaMa and its card says why. New content is never made by LaMa. See the [model license register](LICENSES.md).
 
 ### Record Smart Remove and Relight benchmarks
 
@@ -78,4 +169,9 @@ The same file receives a `relight` record when you apply a rendered conversation
 
 **Projects** lists copies for the current browser session. Projects and uploads are held in backend memory and cleared by **End session and clear copies**, after 30 minutes of inactivity, or when the backend restarts. An open editor tab keeps its local document. The demo uses a single backend process.
 
-For a command such as “Remove the cables and the sign”, select and refine the first object's mask, confirm it, then select the second object. Review the combined mask before clicking **Remove Selected Object**. Undo restores the previous image.
+## Limits
+
+- No face, identity or age changes, and no living-artist styles.
+- Finding things by name can miss small, unusual or partly hidden objects. Tap or paint them instead.
+- SDXL on a borrowed GPU, and its time and memory, have not been tested.
+- A removal can leave part of an object behind, such as a lamp's base. Paint it and remove it again.

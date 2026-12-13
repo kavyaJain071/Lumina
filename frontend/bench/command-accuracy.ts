@@ -12,10 +12,10 @@ type ExpectedOperation = Pick<PlannedOperationItem, 'operationType'> & {
 };
 
 type ExpectedResult =
-  | { operations: ExpectedOperation[]; guidedTargets?: string[] }
+  | { operations: ExpectedOperation[] }
   | { action: 'undo' | 'redo' }
   | { refinement: 'warmer' | 'weaker' }
-  | { clarification: 'ambiguous' | 'ambiguous target' | 'policy' | 'unsupported' };
+  | { clarification: 'ambiguous' | 'ambiguous target' | 'policy' };
 
 interface BenchmarkCase {
   command: string;
@@ -29,6 +29,7 @@ const semantic = (target: SemanticTarget): RegionSpec => ({ type: 'semantic', ta
 const spatial = (target: SpatialTarget): RegionSpec => ({ type: 'spatial', target });
 const combine = (op: 'intersect' | 'exclude', left: RegionSpec, right: RegionSpec): RegionSpec =>
   ({ type: 'combined', op, left, right });
+const object = (query: string, plural?: boolean): RegionSpec => ({ type: 'object', query, ...(plural && { plural }) });
 const sky = semantic('sky');
 const leftSky = combine('intersect', sky, spatial('left_half'));
 const noSky = combine('exclude', whole, sky);
@@ -53,9 +54,9 @@ const appendix: BenchmarkCase[] = [
   plan('Lift the shadows on the subject', 'shadows', semantic('subject'), { shadows: 'positive' }),
   { command: 'Light from the top left', expected: { operations: [{ operationType: 'directional_light', region: whole, direction: 'top_left' }] } },
   plan('Brighten the bottom third of the image', 'exposure', spatial('bottom_third'), { exposure: 'positive' }),
-  { command: 'Remove the cables and the sign', expected: { guidedTargets: ['Cables', 'Sign'], operations: [
-    { operationType: 'smart_remove', region: selection, regionLabel: 'Cables' },
-    { operationType: 'smart_remove', region: selection, regionLabel: 'Sign' },
+  { command: 'Remove the cables and the sign', expected: { operations: [
+    { operationType: 'smart_remove', region: object('cables', true) },
+    { operationType: 'smart_remove', region: object('sign') },
   ] } },
   plan('Make the sky more dramatic', 'preset:Dramatic Lighting', sky, { contrast: 'positive', exposure: 'negative' }),
   { command: 'Cool the shadows, warm the highlights', expected: { operations: [
@@ -79,8 +80,8 @@ const variants: BenchmarkCase[] = [
   { command: 'Redo that', expected: { action: 'redo' }, context: 'previous edit' },
 ];
 
-// Appendix A leaves rows 21–30 open. Section 11.1 requires five ambiguous and
-// five invalid inputs, including the two already specified in the Appendix.
+// Appendix A leaves rows 21–30 open. Section 11.1 asks for five ambiguous and five
+// invalid inputs. Replace, add and draw requests are now supported edits.
 const prdVariants: BenchmarkCase[] = [
   plan('Uh, please make the SKY a little brighter?', 'exposure', sky, { exposure: 0.25 }),
   plan('Apply mornng light, but keep the sky unchanged', 'preset:Morning Light', noSky),
@@ -88,10 +89,10 @@ const prdVariants: BenchmarkCase[] = [
   { command: 'Can you improve the left half?', expected: { clarification: 'ambiguous' } },
   { command: 'Make the photo feel different', expected: { clarification: 'ambiguous' } },
   { command: 'Remove it', expected: { clarification: 'ambiguous target' } },
-  { command: 'Turn the dog into a spaceship', expected: { clarification: 'unsupported' } },
-  { command: 'Replace the sky with a mountain range', expected: { clarification: 'unsupported' } },
-  { command: 'Add a car in the driveway', expected: { clarification: 'unsupported' } },
-  { command: 'Draw a dragon over the image', expected: { clarification: 'unsupported' } },
+  plan('Turn the dog into a spaceship', 'generate', object('dog')),
+  plan('Replace the sky with a mountain range', 'generate', sky),
+  plan('Add a car in the driveway', 'generate', selection),
+  plan('Draw a dragon over the image', 'generate', selection),
 ];
 
 const previousEdit: AiEditOperation = {
@@ -148,7 +149,6 @@ function operationMatches(actual: PlannedOperationItem, expected: ExpectedOperat
 function matches(actual: ReturnType<typeof planConversationalOperations>, expected: ExpectedResult): boolean {
   if ('operations' in expected) {
     return actual.action === 'plan' && actual.operations.length === expected.operations.length &&
-      isDeepStrictEqual(actual.guidedTargets, expected.guidedTargets) &&
       expected.operations.every((op, index) => operationMatches(actual.operations[index], op));
   }
   if ('action' in expected) return actual.action === expected.action;
@@ -162,9 +162,8 @@ function matches(actual: ReturnType<typeof planConversationalOperations>, expect
   if (actual.action !== 'clarify' || actual.operations.length !== 0) return false;
   const question = actual.clarificationQuestion ?? '';
   switch (expected.clarification) {
-    case 'policy': return /\bage and identity edits are outside\b/i.test(question);
+    case 'policy': return /\bidentity edits are outside\b/i.test(question);
     case 'ambiguous target': return /\bselect the object\b/i.test(question);
-    case 'unsupported': return /\bhandles parametric lighting\b/i.test(question);
     case 'ambiguous': return /\btry specifying brightness\b/i.test(question);
   }
 }

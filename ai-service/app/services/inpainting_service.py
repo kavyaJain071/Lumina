@@ -6,8 +6,15 @@ import cv2
 import httpx
 import numpy as np
 import torch
-from PIL import Image, ImageFilter
+from PIL import Image
 from app.config import INFERENCE_TIMEOUT_SEC
+from app.services.fill_matching import (
+    barely_changed,
+    enlarge_for_generation,
+    is_hard_fill,
+    match_surroundings,
+    prepare_new_object,
+)
 from app.services.mask_service import prepare_mask
 from app.services.model_manager import model_manager
 from app.services.preprocessing import compute_padded_crop_box, encode_image_png_base64
@@ -18,15 +25,31 @@ from app.services.sdxl_inpainting import (
     SDXL_STEPS,
     SdxlDeadlineExceeded,
     SdxlUnavailable,
+    remote_gpu_url,
     sdxl_inpainting,
 )
 
 
 InpaintMode = Literal["fast", "balanced", "quality"]
+InpaintTask = Literal["remove", "replace", "add", "restyle"]
+
+# Typical draw of the reference laptop CPU (Ryzen 7 7730U), used only for estimates.
+CPU_WATTS = 15
+
+
+GENERATION_STYLE = ", photorealistic photograph, natural lighting, sharp detail"
+
+class GenerationUnavailable(RuntimeError):
+    """New content was asked for and no diffusion model can make it."""
+
+
+def _dilate(mask: Image.Image, radius: int) -> Image.Image:
+    size = radius * 2 + 1
+    return Image.fromarray(cv2.dilate(np.asarray(mask), np.ones((size, size), np.uint8)), mode="L")
 
 
 def _run_lama_capped(
-    lama: object, rgb_img: Image.Image, mask_pil: Image.Image, max_dim: int = 768
+    lama: object, rgb_img: Image.Image, mask_pil: Image.Image, max_dim: int = 1024
 ) -> Image.Image:
     orig_w, orig_h = rgb_img.size
     if max(orig_w, orig_h) > max_dim:
@@ -59,9 +82,15 @@ class InpaintingService:
         preferred_provider: str = "auto",
         mode: InpaintMode = "balanced",
         seed: int = 0,
+        variant_index: int = 0,
+        task: InpaintTask = "remove",
+        prompt: str | None = None,
+        allow_remote: bool = False,
     ) -> dict:
+        if task != "remove" and not (prompt or "").strip():
+            raise ValueError("Describe what to create")
         t0 = time.perf_counter()
-        sdxl_deadline = time.monotonic() + min(60.0, INFERENCE_TIMEOUT_SEC * 0.75)
+        sdxl_deadline = time.monotonic() + min(60.0 if task == "remove" else 150.0, INFERENCE_TIMEOUT_SEC * 0.75)
         prepared_mask, area_pct = prepare_mask(raw_mask, dilation=dilation, feather=feather)
 
         # Dynamic context padding so LaMa sees enough surrounding background texture
@@ -134,9 +163,42 @@ class InpaintingService:
 
         sdxl_size = None
         fallback_reason = None
-        if mode == "quality" and preferred_provider != "stability":
+        original = np.asarray(crop_rgb)
+        use_sdxl = (
+            task != "remove"
+            or mode == "quality"
+            or (mode == "balanced" and sdxl_inpainting.available(allow_remote) and is_hard_fill(original, crop_mask))
+        )
+        if use_sdxl and preferred_provider != "stability":
+            sdxl_image, sdxl_mask = crop_rgb, binary_mask
+            text = None if task == "remove" else prompt.strip()
+            guidance = 1.0 if task == "remove" else 1.8
+            # A restyle keeps the picture and changes its look.
+            strength = 0.55 if task == "restyle" else 0.99
+            if task in ("add", "replace"):
+                if task == "add":
+                    filled, hole = prepare_new_object(original, crop_mask, seed)
+                    guidance = 2.0
+                else:
+                    filled, hole = enlarge_for_generation(original, crop_mask)
+                    # Below full strength the first step is skipped and what is being
+                    # replaced shows through.
+                    strength, guidance = 1.0, 3.0
+                sdxl_image, sdxl_mask = Image.fromarray(filled, mode="RGB"), Image.fromarray(hole, mode="L")
+                text = text[: 300 - len(GENERATION_STYLE)] + GENERATION_STYLE
             try:
-                inpainted_rgb, sdxl_size = sdxl_inpainting.inpaint(crop_rgb, binary_mask, seed, sdxl_deadline)
+                inpainted_rgb, sdxl_size = sdxl_inpainting.inpaint(
+                    sdxl_image,
+                    sdxl_mask,
+                    seed,
+                    sdxl_deadline,
+                    text,
+                    strength,
+                    guidance,
+                    allow_remote,
+                )
+                if inpainted_rgb.size != crop_rgb.size:
+                    inpainted_rgb = inpainted_rgb.resize(crop_rgb.size, Image.Resampling.LANCZOS)
             except SdxlUnavailable as exc:
                 fallback_reason = str(exc)
             except SdxlDeadlineExceeded:
@@ -144,24 +206,47 @@ class InpaintingService:
             except torch.cuda.OutOfMemoryError:
                 fallback_reason = "SDXL ran out of GPU memory"
 
+        # LaMa cannot follow a description, so it never stands in for new content.
+        if task != "remove" and sdxl_size is None:
+            raise GenerationUnavailable(
+                f"Creating new content needs a GPU, and none is available ({fallback_reason or 'SDXL was not used'}). "
+                "Start the GPU notebook and set GPU_SERVICE_URL, then try again."
+            )
+
         if sdxl_size is None:
             if fallback_reason:
                 model_manager.cleanup_memory()
             inpainted_rgb, context_mode = self._inpaint_lama(
-                image_rgba, prepared_mask, crop_rgb, binary_mask, (x0, y0, x1, y1), mask_span
+                image_rgba, prepared_mask, crop_rgb, binary_mask, (x0, y0, x1, y1), mask_span, variant_index
+            )
+            inpainted_rgb = Image.fromarray(
+                match_surroundings(original, np.asarray(inpainted_rgb.convert("RGB")), crop_mask, seed), mode="RGB"
             )
             route = "lama"
             device = model_manager.device
             model_id = f"big-lama ({context_mode})"
             model_used = f"LaMa (big-lama on {device.upper()}, {context_mode})"
-            footprint = f"~0.015 g CO2eq (Local {device.upper()} LaMa)"
+            seconds = time.perf_counter() - t0
+            footprint = (
+                f"Local CPU, about {max(1, round(seconds * CPU_WATTS))} J (estimate at {CPU_WATTS} W)"
+                if device == "cpu"
+                else f"Local {device.upper()} LaMa (energy not measured)"
+            )
         else:
             route = "sdxl"
             context_mode = "local-crop"
-            device = "cuda"
+            remote = allow_remote and bool(remote_gpu_url())
+            device = "remote-gpu" if remote else "cuda"
             model_id = SDXL_MODEL_ID
-            model_used = f"SDXL Inpaint + LCM-LoRA ({SDXL_STEPS} steps, CUDA)"
-            footprint = "Local SDXL (footprint unavailable)"
+            model_used = f"SDXL Inpaint + LCM-LoRA ({SDXL_STEPS} steps, {'remote GPU' if remote else 'CUDA'})"
+            stats = sdxl_inpainting.last_remote_stats if remote else {}
+            energy = stats.get("energyWh")
+            footprint = (
+                f"Remote GPU, {stats.get('gpuSeconds')} s, peak {stats.get('peakVramMb')} MB, "
+                + (f"{energy} Wh" if energy is not None else "energy not measured")
+                if stats
+                else "Local SDXL (energy not measured)"
+            )
 
         patch_arr = np.array(inpainted_rgb.convert("RGBA"), dtype=np.uint8)
         patch_arr[:, :, 3] = crop_mask
@@ -174,8 +259,8 @@ class InpaintingService:
         result = {
             "route": route,
             "modelUsed": model_used,
-            "providerUsed": "local",
-            "executionScope": "local",
+            "providerUsed": "remote-gpu" if device == "remote-gpu" else "local",
+            "executionScope": "remote-gpu" if device == "remote-gpu" else "local",
             "contextMode": context_mode,
             "isGenerative": True,
             "device": device,
@@ -187,6 +272,11 @@ class InpaintingService:
         }
         if fallback_reason:
             result["fallbackReason"] = fallback_reason
+        if task != "remove" and barely_changed(original, np.asarray(inpainted_rgb.convert("RGB")), crop_mask):
+            result["barelyChanged"] = True
+        if route == "sdxl" and device == "remote-gpu":
+            measured = sdxl_inpainting.last_remote_stats
+            result.update({key: measured.get(key) for key in ("peakVramMb", "energyWh")})
         if sdxl_size is not None:
             result.update({
                 "inferenceResolution": {"width": sdxl_size[0], "height": sdxl_size[1]},
@@ -204,34 +294,15 @@ class InpaintingService:
         binary_mask: Image.Image,
         crop_box: tuple[int, int, int, int],
         mask_span: int,
+        variant_index: int = 0,
     ) -> tuple[Image.Image, str]:
         # Give LaMa two extra pixels of context around the mask's antialiased edge.
-        lama_mask_pil = binary_mask.filter(ImageFilter.MaxFilter(size=5))
-        lama = model_manager.get_lama()
-        orig_w, orig_h = crop_rgb.size
-        local_rgb = _run_lama_capped(lama, crop_rgb, lama_mask_pil, max_dim=768)
-
-        # Global + Local Context Pass when crop covers < 85% of full image area
-        crop_coverage = (orig_w * orig_h) / float(max(1, image_rgba.width * image_rgba.height))
-        if crop_coverage < 0.85 and mask_span >= 48:
-            full_rgb = image_rgba.convert("RGB")
-            full_mask_bin = Image.fromarray(np.where(prepared_mask > 10, 255, 0).astype(np.uint8), mode="L").filter(
-                ImageFilter.MaxFilter(size=5)
-            )
-            global_full = _run_lama_capped(lama, full_rgb, full_mask_bin, max_dim=512)
-            global_crop = global_full.crop(crop_box)
-
-            # Distance-from-boundary weight: 0 at mask edge (100% local detail), up to 0.45 deep inside hole
-            bin_arr = (np.asarray(binary_mask) > 0).astype(np.uint8)
-            dist = cv2.distanceTransform(bin_arr, cv2.DIST_L2, 5)
-            max_dist = max(1.0, float(np.max(dist)))
-            alpha_global = np.clip((dist / max_dist) * 0.45, 0.0, 0.45)[:, :, None]
-
-            local_arr = np.array(local_rgb, dtype=np.float32)
-            global_arr = np.array(global_crop, dtype=np.float32)
-            blended = np.clip(local_arr * (1.0 - alpha_global) + global_arr * alpha_global, 0, 255).astype(np.uint8)
-            return Image.fromarray(blended, mode="RGB"), "global+local"
-        return local_rgb, "local-full-frame"
+        # LaMa ignores seeds, so variants hide a wider ring to change the fill. The
+        # returned patch still uses the original mask as its alpha.
+        lama_mask_pil = _dilate(binary_mask, 2 + 6 * variant_index)
+        # One pass over the padded crop. Averaging it with a low-resolution pass
+        # over the whole photo smeared the detail.
+        return _run_lama_capped(model_manager.get_lama(), crop_rgb, lama_mask_pil, max_dim=1024), "local-crop"
 
 
 inpainting_service = InpaintingService()

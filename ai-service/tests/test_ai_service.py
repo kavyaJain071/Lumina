@@ -305,6 +305,43 @@ def test_quality_inpainting_falls_back_once(monkeypatch, failure, reason):
     assert len(fallback_calls) == 1
 
 
+def test_lama_variants_change_the_fill_inside_the_same_mask(monkeypatch):
+    img, mask = _make_test_scene()
+    hidden = []
+
+    def lama(crop, lama_mask):
+        hidden.append(int(np.count_nonzero(np.array(lama_mask))))
+        return crop
+
+    monkeypatch.setattr(model_manager, "get_lama", lambda: lama)
+    results = []
+    pixels_hidden = []
+    for index in range(3):
+        hidden.clear()
+        response = client.post("/inpaint", json={
+            "imageBase64": _img_to_b64(img), "maskBase64": _mask_to_b64(mask),
+            "dilation": 0, "feather": 0, "variantIndex": index,
+        })
+        assert response.status_code == 200, response.text
+        results.append(response.json())
+        pixels_hidden.append(hidden[0])
+
+    assert pixels_hidden[0] < pixels_hidden[1] < pixels_hidden[2]
+    for result in results:
+        assert result["region"] == results[0]["region"]
+        _assert_patch_preserves_unmasked_pixels(result, img, mask)
+
+
+def test_slm_plan_keeps_spatial_scope():
+    from app.services.slm_service import validate_slm_plan
+
+    operation = {"operationType": "exposure", "region": "sky", "parameters": {"exposure": 0.6}}
+    plan = validate_slm_plan({"operations": [
+        {**operation, "spatial": "left_half"}, {**operation, "spatial": "nowhere"}, operation,
+    ]})
+    assert [op["spatial"] for op in plan["operations"]] == ["left_half", None, None]
+
+
 def test_slm_status_and_schema_validation():
     from app.services.slm_service import validate_slm_plan
 
@@ -328,3 +365,51 @@ def test_slm_status_and_schema_validation():
     assert valid is not None
     assert len(valid["operations"]) == 1
     assert valid["operations"][0]["parameters"]["exposure"] == 2.0  # clamped safely
+
+
+def test_new_object_gets_a_refilled_enlarged_input():
+    from app.services.fill_matching import prepare_new_object
+
+    rgb = np.full((200, 300, 3), 180, dtype=np.uint8)
+    mask = np.zeros((200, 300), dtype=np.uint8)
+    mask[80:140, 100:160] = 255
+    image, hole = prepare_new_object(rgb, mask, seed=1)
+    assert image.shape[:2] == hole.shape and max(hole.shape) == 1024
+    # Noise where the object goes, the original everywhere else.
+    assert image[hole > 0].std() > 15
+    assert np.abs(image[hole == 0].astype(int) - 180).max() <= 1
+
+
+def test_barely_changed_spots_an_area_the_model_left_alone():
+    from app.services.fill_matching import barely_changed
+
+    original = np.full((100, 100, 3), 120, dtype=np.uint8)
+    mask = np.full((100, 100), 255, dtype=np.uint8)
+    faint = original + 8
+    drawn = original.copy()
+    drawn[40:60, 40:60] = 250
+    assert barely_changed(original, faint, mask)
+    assert not barely_changed(original, drawn, mask)
+
+
+def test_replacement_runs_at_full_strength_on_an_enlarged_crop(monkeypatch):
+    img, mask = _make_test_scene(640, 480)
+    seen = {}
+
+    def inpaint(image, hole, seed, deadline, prompt, strength, guidance, allow_remote):
+        seen.update(side=max(image.size), prompt=prompt, strength=strength, guidance=guidance)
+        return Image.new("RGB", image.size, (35, 110, 195)), image.size
+
+    monkeypatch.setattr("app.services.inpainting_service.sdxl_inpainting",
+                        SimpleNamespace(inpaint=inpaint, available=lambda allow_remote: True))
+    response = client.post("/inpaint", json={
+        "imageBase64": _img_to_b64(img), "maskBase64": _mask_to_b64(mask),
+        "task": "replace", "prompt": "a sunset",
+    })
+    assert response.status_code == 200, response.text
+    assert seen["side"] == 1024 and seen["strength"] == 1.0 and seen["guidance"] == 3.0
+    assert seen["prompt"].startswith("a sunset, photorealistic")
+    # The patch comes back at the size of the crop, not the size it was drawn at.
+    result = response.json()
+    patch = Image.open(io.BytesIO(base64.b64decode(result["patchPngBase64"].split(",")[-1])))
+    assert patch.size == (result["region"]["width"], result["region"]["height"])

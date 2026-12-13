@@ -57,6 +57,15 @@ describe('Scoped Relight', () => {
     });
   });
 
+  it('asks the language model only when the rules understood nothing', () => {
+    const allowed = (command: string) => planConversationalOperations(command).allowSlmFallback ?? false;
+    expect(allowed('Brighten only the left half of the sky')).toBe(false);
+    expect(allowed('Make this product photo look like morning light')).toBe(false);
+    expect(allowed('Make me look 10 years younger')).toBe(false);
+    expect(allowed('Remove the lamp')).toBe(false);
+    expect(allowed('Give the sky some oomph')).toBe(true);
+  });
+
   it.each(['left', 'right'] as const)('defaults to +0.6 EV for the %s half of the sky', (side) => {
     const plan = planConversationalOperations(`Brighten only the ${side} half of the sky.`);
     expect(plan.operations[0].region).toEqual({

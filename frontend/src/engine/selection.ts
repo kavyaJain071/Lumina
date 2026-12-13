@@ -73,6 +73,66 @@ export function combineSelections(
   };
 }
 
+/** Adds a tapped or circled object to what is already selected. */
+export function addToSelection(
+  existing: SelectionState | null,
+  objectMask: Uint8Array,
+  width: number,
+  height: number,
+  feather = 0
+): SelectionState | null {
+  // Only the new object is feathered, so earlier ones do not blur further with each tap.
+  const added = combineSelections(null, objectMask, width, height, 'replace', feather);
+  if (!added) return existing;
+  return combineSelections(existing, added.mask, width, height, 'add');
+}
+
+/**
+ * Drops what was tapped at (x, y) and keeps the rest. A tapped object is taken out
+ * by its own outline, so a neighbour it touches stays. Anything else selected
+ * there, such as a painted patch, is dropped as one connected patch.
+ */
+export function deselectAt(
+  sel: SelectionState,
+  x: number,
+  y: number,
+  objects: Uint8Array[] = []
+): { selection: SelectionState | null; objects: Uint8Array[] } {
+  const { width, height } = sel;
+  const start = Math.floor(y) * width + Math.floor(x);
+  const mask = new Uint8Array(sel.mask);
+  const hit = [...objects].reverse().find((o) => o.length === mask.length && o[start] >= 128);
+  if (hit) {
+    const others = objects.filter((o) => o !== hit && o.length === mask.length);
+    for (let i = 0; i < mask.length; i++) {
+      if (hit[i] > 0 && !others.some((o) => o[i] >= 128)) mask[i] = 0;
+    }
+    return { selection: combineSelections(null, mask, width, height, 'replace'), objects: others };
+  }
+  const stack: number[] = [];
+  const clear = (i: number) => {
+    if (mask[i] === 0) return;
+    mask[i] = 0;
+    stack.push(i);
+  };
+  clear(start);
+  while (stack.length > 0) {
+    const i = stack.pop()!;
+    const col = i % width;
+    if (col > 0) clear(i - 1);
+    if (col < width - 1) clear(i + 1);
+    if (i >= width) clear(i - width);
+    if (i < width * (height - 1)) clear(i + width);
+  }
+  return { selection: combineSelections(null, mask, width, height, 'replace'), objects };
+}
+
+/** True where a tap lands on something already selected. */
+export function isSelectedAt(sel: SelectionState | null, x: number, y: number): boolean {
+  if (!sel?.active || x < 0 || y < 0 || x >= sel.width || y >= sel.height) return false;
+  return sel.mask[Math.floor(y) * sel.width + Math.floor(x)] >= 128;
+}
+
 export function createRectMask(
   docW: number,
   docH: number,
@@ -377,43 +437,45 @@ export function featherMaskInPlace(mask: Uint8Array, width: number, height: numb
 export function renderSelectionOverlay(
   ctx: CanvasRenderingContext2D,
   sel: SelectionState,
-  dashOffset: number
+  dashOffset: number,
+  /** `tint` fills the area; `edge` is the outline width in image pixels. */
+  { tint = false, edge = 1 }: { tint?: boolean; edge?: number } = {}
 ): void {
   const { width, height, mask } = sel;
   const img = ctx.createImageData(width, height);
   const out = img.data;
-  const phase = Math.floor(dashOffset) % 8;
+  const dash = 4 * edge;
+  const phase = Math.floor(dashOffset) % (2 * dash);
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
-      if (mask[idx] < 128) continue;
+      const p = idx * 4;
+      const inside = mask[idx] >= 128;
 
       const isEdge =
-        x === 0 ||
-        x === width - 1 ||
-        y === 0 ||
-        y === height - 1 ||
-        mask[idx - 1] < 128 ||
-        mask[idx + 1] < 128 ||
-        mask[idx - width] < 128 ||
-        mask[idx + width] < 128;
+        inside &&
+        (x < edge ||
+          x >= width - edge ||
+          y < edge ||
+          y >= height - edge ||
+          mask[idx - edge] < 128 ||
+          mask[idx + edge] < 128 ||
+          mask[idx - edge * width] < 128 ||
+          mask[idx + edge * width] < 128);
 
-      if (!isEdge) continue;
-
-      const stripe = (x + y + phase) % 8 < 4;
-      const p = idx * 4;
-      if (stripe) {
-        out[p] = 255;
-        out[p + 1] = 255;
-        out[p + 2] = 255;
+      if (isEdge) {
+        const light = (x + y + phase) % (2 * dash) < dash;
+        out[p] = light ? 255 : 15;
+        out[p + 1] = light ? 255 : 23;
+        out[p + 2] = light ? 255 : 42;
         out[p + 3] = 240;
-      } else {
-        out[p] = 15;
-        out[p + 1] = 23;
-        out[p + 2] = 42;
-        out[p + 3] = 240;
+      } else if (tint && mask[idx] > 5) {
+        out[p] = 59;
+        out[p + 1] = 130;
+        out[p + 2] = 246;
+        out[p + 3] = Math.round((mask[idx] / 255) * 135);
       }
     }
   }

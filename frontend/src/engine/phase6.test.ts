@@ -80,3 +80,23 @@ describe('Phase 6: Modular SLM Client & Truthful Fallback', () => {
     expect(res.parameters.temperature).toBeLessThan(0);
   });
 });
+
+describe('Model plans that name a preset', () => {
+  it('keeps the settings the model chose over the preset', async () => {
+    const reply = (operation: object) =>
+      vi.fn().mockResolvedValue({ ok: true, json: async () => ({ usedSlm: true, plan: { operations: [operation] } }) });
+    const previous = globalThis.fetch;
+    try {
+      globalThis.fetch = reply({ operationType: 'adjust', preset: 'overcast', parameters: { temperature: 15 } });
+      const own = await tryParseWithSlm('a melancholy autumn afternoon');
+      expect(own?.plan.operations[0].parameters).toEqual({ temperature: 15 });
+
+      globalThis.fetch = reply({ operationType: 'adjust', preset: 'overcast', parameters: {} });
+      const named = await tryParseWithSlm('grey day');
+      expect(named?.plan.operations[0].parameters.temperature).toBe(-8);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+});
+

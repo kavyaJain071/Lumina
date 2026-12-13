@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addToSelection,
+  deselectAt,
+  isSelectedAt,
   combineSelections,
   createEllipseMask,
   createPolygonMask,
@@ -42,3 +45,37 @@ describe('Selection Engine', () => {
     expect(inv!.mask[9 * 20 + 9]).toBe(0);
   });
 });
+
+describe('Selecting several objects', () => {
+  const W = 20;
+  const H = 10;
+  const first = createRectMask(W, H, 1, 1, 3, 3);
+  const second = createRectMask(W, H, 12, 4, 3, 3);
+
+  it('keeps earlier objects when another is tapped, without blurring them again', () => {
+    const one = addToSelection(null, first, W, H)!;
+    const two = addToSelection(one, second, W, H, 1)!;
+    expect(isSelectedAt(two, 2, 2)).toBe(true);
+    expect(isSelectedAt(two, 13, 5)).toBe(true);
+    expect(two.mask[2 * W + 2]).toBe(255);
+    expect(two.mask[2 * W + 4]).toBe(one.mask[2 * W + 4]);
+  });
+
+  it('drops only the tapped object, and clears the selection with the last one', () => {
+    const two = addToSelection(addToSelection(null, first, W, H), second, W, H)!;
+    const rest = deselectAt(two, 13, 5).selection!;
+    expect(isSelectedAt(rest, 13, 5)).toBe(false);
+    expect(rest.mask).toEqual(addToSelection(null, first, W, H)!.mask);
+    expect(deselectAt(rest, 2, 2).selection).toBeNull();
+  });
+
+  it('keeps a touching neighbour when one tapped object is dropped', () => {
+    const left = createRectMask(W, H, 1, 1, 3, 3);
+    const right = createRectMask(W, H, 5, 1, 3, 3);
+    const two = addToSelection(addToSelection(null, left, W, H), right, W, H)!;
+    const rest = deselectAt(two, 2, 2, [left, right]);
+    expect(rest.selection!.mask).toEqual(addToSelection(null, right, W, H)!.mask);
+    expect(rest.objects).toEqual([right]);
+  });
+});
+

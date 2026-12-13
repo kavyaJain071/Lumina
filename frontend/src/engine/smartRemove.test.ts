@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanupMask,
   clearSegmentationCache,
   expandMaskWithShadows,
   localInpaintRegion,
   morphMask,
+  runSmartRemovePipeline,
   segmentObjectFromPoints,
   validateMaskForInpaint,
 } from './smartRemove';
@@ -95,5 +96,96 @@ describe('Smart Remove Engine', () => {
     expect(v1[centerIdx + 3]).toBe(255);
     expect(v1[centerIdx + 2]).toBeGreaterThan(v1[centerIdx]);
     expect(v2[centerIdx + 3]).toBe(255);
+  });
+});
+describe('Smart Remove variants', () => {
+  const global = globalThis as unknown as Record<'document' | 'Image' | 'fetch', unknown>;
+  const original = { document: global.document, Image: global.Image, fetch: global.fetch };
+
+  const makeCanvas = (width = 0, height = 0) =>
+    ({
+      width,
+      height,
+      toDataURL: () => 'data:image/png;base64,AAAA',
+      getContext: () => ({
+        drawImage: () => undefined,
+        putImageData: () => undefined,
+        createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        getImageData: () => makeObjectScene(24, 24),
+      }),
+    }) as unknown as HTMLCanvasElement;
+
+  beforeEach(() => {
+    global.document = { createElement: () => makeCanvas() };
+    global.Image = class {
+      onload?: () => void;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    };
+  });
+  afterEach(() => {
+    Object.assign(global, original);
+  });
+
+  const success = (extra: object = {}) => ({
+    ok: true,
+    json: async () => ({
+      route: 'lama',
+      modelUsed: 'LaMa',
+      region: { x: 4, y: 4, width: 12, height: 12 },
+      processingTimeMs: 100,
+      patchPngBase64: 'AAAA',
+      aiFootprintEstimate: 'estimate',
+      ...extra,
+    }),
+  });
+  const failure = { ok: false, status: 500, json: async () => ({ error: 'Inpainting failed' }) };
+
+  async function run(variantCount: number, responses: object[], mode: 'balanced' | 'quality' = 'balanced') {
+    const fetchMock = vi.fn();
+    for (const response of responses) fetchMock.mockResolvedValueOnce(response);
+    global.fetch = fetchMock;
+    const mask = new Uint8Array(24 * 24);
+    mask.fill(255, 240, 250);
+    const op = await runSmartRemovePipeline({
+      layerCanvas: makeCanvas(24, 24),
+      layerId: 'layer-1',
+      selection: { active: true, mask, width: 24, height: 24, bounds: { x: 0, y: 10, width: 10, height: 1 }, feather: 0 },
+      mode,
+      dilation: 0,
+      feather: 0,
+      includeShadow: false,
+      variantCount,
+      segmentationMethod: 'test',
+    });
+    const bodies = fetchMock.mock.calls.map((call) => JSON.parse((call[1] as RequestInit).body as string));
+    return { op, bodies };
+  }
+
+  it('runs one fill per requested variant', async () => {
+    const { op, bodies } = await run(3, [success(), success(), success()]);
+    expect(bodies.map((body) => body.variantIndex)).toEqual([0, 1, 2]);
+    expect(op.variants.map((v) => v.label)).toEqual(['LaMa 1', 'LaMa 2', 'LaMa 3']);
+    expect(op.variants.map((v) => v.seed - op.seed)).toEqual([0, 1, 2]);
+    expect(op.processingTimeMs).toBe(300);
+    expect(op.aiFootprintEstimate).toBe('3 fills, each estimate');
+  });
+
+  it('sends a single request when one variant is requested', async () => {
+    const { op, bodies } = await run(1, [success()]);
+    expect(bodies).toHaveLength(1);
+    expect(op.variants).toHaveLength(1);
+  });
+
+  it('does not retry an engine that fell back, and reports why', async () => {
+    const { op, bodies } = await run(2, [success({ fallbackReason: 'SDXL requires CUDA' }), success()], 'quality');
+    expect(bodies.map((body) => body.mode)).toEqual(['quality', 'balanced']);
+    expect(op.inpaintingModel).toBe('LaMa · SDXL requires CUDA');
+  });
+
+  it('keeps finished variants when a later one fails', async () => {
+    const { op } = await run(3, [success(), failure]);
+    expect(op.variants).toHaveLength(1);
   });
 });

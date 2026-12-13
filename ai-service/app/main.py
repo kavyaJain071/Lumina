@@ -1,35 +1,45 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import threading
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.config import INFERENCE_TIMEOUT_SEC, MAX_CONCURRENT_JOBS
-from app.services.inpainting_service import InpaintMode, inpainting_service
+from app.services.grounding_service import grounding_service
+from app.services.inpainting_service import GenerationUnavailable, InpaintTask, InpaintMode, inpainting_service
 from app.services.model_manager import model_manager
 from app.services.preprocessing import decode_base64_image, decode_base64_mask
 from app.services.segmentation_service import segmentation_service
-from app.services.slm_service import slm_service
-from app.services.gemini_vision import gemini_vision_status
+from app.services.slm_service import REFUSED_PROMPT, slm_service
+from app.services.cloud_reasoning import cloud_reader
+from app.services.gemini_vision import can_use_gemini_vision, gemini_vision_status
 from app.services.provider_manager import provider_manager
+from app.services.sdxl_inpainting import remote_gpu_url
 from app.services.vision_service import vision_service
 
 logger = logging.getLogger(__name__)
 
 
+def preload_models() -> None:
+    for name, load in (
+        ("SAM", model_manager.get_sam),
+        ("Grounding DINO", model_manager.get_grounding),
+        ("LaMa", model_manager.get_lama),
+        ("Language", slm_service.preload),
+    ):
+        try:
+            load()
+            logger.info("%s model loaded successfully", name)
+        except Exception as e:
+            logger.exception("Failed to load %s model: %s", name, e)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    try:
-        model_manager.get_sam()
-        logger.info("SAM model loaded successfully")
-    except Exception as e:
-        logger.exception("Failed to load SAM model: %s", e)
-    try:
-        model_manager.get_lama()
-        logger.info("LaMa model loaded successfully")
-    except Exception as e:
-        logger.exception("Failed to load LaMa model: %s", e)
+    # A first run downloads gigabytes, so the service answers while the models load.
+    threading.Thread(target=preload_models, daemon=True).start()
     yield
 
 
@@ -55,6 +65,11 @@ class SegmentRequest(BaseModel):
     box: list[float] | None = None
     multimaskOutput: bool = True
 
+class LocateRequest(BaseModel):
+    imageBase64: str
+    query: str = Field(min_length=1, max_length=120)
+
+
 class InpaintRequest(BaseModel):
     imageBase64: str
     maskBase64: str
@@ -64,6 +79,10 @@ class InpaintRequest(BaseModel):
     preferredProvider: str = "auto"
     mode: InpaintMode = "balanced"
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    variantIndex: int = Field(default=0, ge=0, le=2)
+    task: InpaintTask = "remove"
+    prompt: str | None = Field(default=None, max_length=300)
+    allowRemoteGpu: bool = False
 
 
 class ProviderModeRequest(BaseModel):
@@ -73,6 +92,7 @@ class ProviderModeRequest(BaseModel):
 class ParseIntentRequest(BaseModel):
     command: str
     visualContext: dict | None = None
+    history: list[dict] | None = None
 
 
 class AnalyzeImageRequest(BaseModel):
@@ -130,7 +150,12 @@ def vision_status():
 
 @app.get("/providers/status")
 def providers_status():
-    return provider_manager.status()
+    return {
+        **provider_manager.status(),
+        "remoteGpu": bool(remote_gpu_url()),
+        "textReader": cloud_reader(),
+        "cloudVision": can_use_gemini_vision(),
+    }
 
 
 @app.post("/providers/mode")
@@ -160,8 +185,8 @@ async def analyze_image_endpoint(req: AnalyzeImageRequest):
 async def parse_intent_endpoint(req: ParseIntentRequest):
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(slm_service.parse_intent, req.command, req.visualContext),
-            timeout=60.0,
+            asyncio.to_thread(slm_service.parse_intent, req.command, req.visualContext, req.history),
+            timeout=90.0,
         )
     except asyncio.TimeoutError:
         return {"usedSlm": False, "fallbackRequired": True, "reason": "SLM inference timed out"}
@@ -193,10 +218,30 @@ async def segment_endpoint(req: SegmentRequest):
         raise HTTPException(status_code=500, detail=f"Segmentation failed: {exc}") from exc
 
 # ---------------------------------------------------------------------------
+# Finding things by name
+# ---------------------------------------------------------------------------
+@app.post("/locate")
+async def locate_endpoint(req: LocateRequest):
+    try:
+        img = decode_base64_image(req.imageBase64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid image: {exc}") from exc
+    try:
+        return await run_inference(grounding_service.locate, img, req.query)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Finding the object timed out") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Finding the object failed: {exc}") from exc
+
+# ---------------------------------------------------------------------------
 # Inpainting endpoint
 # ---------------------------------------------------------------------------
 @app.post("/inpaint")
 async def inpaint_endpoint(req: InpaintRequest):
+    if req.prompt and REFUSED_PROMPT.search(req.prompt):
+        raise HTTPException(status_code=400, detail="Lumina does not change faces or identity, or copy a living artist's style.")
     try:
         img = decode_base64_image(req.imageBase64)
         mask = decode_base64_mask(req.maskBase64, img.width, img.height)
@@ -213,10 +258,16 @@ async def inpaint_endpoint(req: InpaintRequest):
             req.preferredProvider,
             req.mode,
             req.seed,
+            req.variantIndex,
+            req.task,
+            req.prompt,
+            req.allowRemoteGpu,
         )
     except asyncio.TimeoutError as exc:
         raise HTTPException(status_code=504, detail="Inpainting timed out") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GenerationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Inpainting failed: {exc}") from exc
