@@ -15,7 +15,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from app.services.preprocessing import encode_image_png_base64
-from app.services.sdxl_inpainting import SdxlDeadlineExceeded, SdxlUnavailable, sdxl_inpainting
+from app.services.sdxl_inpainting import SdxlDeadlineExceeded, SdxlPipeline, SdxlUnavailable, sdxl_inpainting
 
 MAX_PIXELS = 4096 * 4096
 
@@ -29,6 +29,7 @@ class SdxlRequest(BaseModel):
     prompt: str | None = Field(default=None, max_length=300)
     strength: float = Field(default=0.99, gt=0, le=1.0)
     guidance: float = Field(default=1.0, ge=0, le=3)
+    pipeline: SdxlPipeline = "inpaint"
 
 
 def _require_token(authorization: str | None) -> None:
@@ -77,7 +78,8 @@ def sdxl(req: SdxlRequest, authorization: str | None = Header(default=None)):
     energy_before = _energy_counter()
     try:
         result, size = sdxl_inpainting.inpaint(
-            image, mask, req.seed, time.monotonic() + 150, req.prompt, req.strength, req.guidance
+            image, mask, req.seed, time.monotonic() + 150, req.prompt, req.strength, req.guidance,
+            pipeline=req.pipeline,
         )
     except (SdxlUnavailable, SdxlDeadlineExceeded) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -89,6 +91,7 @@ def sdxl(req: SdxlRequest, authorization: str | None = Header(default=None)):
         "imageBase64": encode_image_png_base64(result),
         "width": size[0],
         "height": size[1],
+        "pipeline": req.pipeline,
         "gpuSeconds": round(time.perf_counter() - started, 2),
         "peakVramMb": round(torch.cuda.max_memory_allocated() / 1e6) if torch.cuda.is_available() else None,
         # millijoules to watt-hours

@@ -1408,6 +1408,7 @@ export default function App() {
               suggestions={conversation.messages.length === 0 ? suggestEdits(visualContext) : []}
               areaTool={areaTool}
               onAreaTool={setAreaTool}
+              onMorphSelection={handleMorphSelection}
               selectionDocId={activeDoc.selection?.active ? activeDoc.id : undefined}
             />
           </aside>
@@ -1823,7 +1824,7 @@ export default function App() {
                   {aiSubTab === 'conversational' ? (
                     <div className="pro-chat">
                     <ChatThread doc={activeDoc} conversation={conversation} onShowArea={showEditArea} />
-                    <CommandBar conversation={conversation} suggestions={[]} />
+                    <CommandBar conversation={conversation} suggestions={[]} onMorphSelection={handleMorphSelection} />
                     <ConversationalPanel
                       doc={activeDoc}
                       providerStatus={providerStatus}
