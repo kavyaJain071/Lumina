@@ -1,5 +1,7 @@
 """Object finding, removal clean-up, generated edits and the GPU worker."""
 import numpy as np
+import httpx
+import pytest
 import torch
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
@@ -7,11 +9,11 @@ from PIL import Image, ImageDraw
 from app.gpu_worker import app as gpu_app
 from app.main import app
 from app.services import sdxl_inpainting as sdxl_module
-from app.services.fill_matching import is_hard_fill, match_surroundings
+from app.services.fill_matching import is_hard_fill, match_surroundings, prepare_removal
 from app.services.grounding_service import normalize_query, refine_mask_edges, select_boxes
 from app.services.segmentation_service import choose_box_mask, remove_specks
 from app.services.slm_service import validate_slm_plan
-from tests.test_ai_service import _img_to_b64, _make_test_scene, _mask_to_b64
+from tests.test_ai_service import _assert_patch_preserves_unmasked_pixels, _img_to_b64, _make_test_scene, _mask_to_b64
 
 client = TestClient(app)
 
@@ -51,6 +53,110 @@ def test_colour_matching_changes_only_the_hole():
     out = match_surroundings(original, filled, mask)
     assert (out[mask == 0] == filled[mask == 0]).all()
     assert (out[mask > 0] == 120).all()
+
+
+def test_sdxl_removal_prefill_uses_only_the_surroundings():
+    original = np.full((320, 420, 3), (90, 110, 130), np.uint8)
+    hole = np.zeros((320, 420), np.uint8)
+    hole[67:260, 205:210] = 255
+    inside = hole > 0
+    first, second = original.copy(), original.copy()
+    first[inside] = (245, 0, 200)
+    second[inside] = (0, 255, 100)
+    filled = prepare_removal(first, hole)
+    assert np.array_equal(filled, prepare_removal(second, hole))
+    assert np.array_equal(filled[~inside], original[~inside])
+    assert np.max(np.abs(filled[inside].astype(int) - original[inside])) < 30
+
+
+def test_watercolor_recolors_the_reviewed_area_without_using_diffusion(monkeypatch):
+    image = Image.new("RGB", (200, 140), (192, 165, 132))
+    ImageDraw.Draw(image).rectangle((58, 32, 77, 118), fill=(30, 65, 92))
+    mask = np.zeros((140, 200), np.uint8)
+    mask[18:129, 28:165] = 255
+    monkeypatch.setenv("GPU_SERVICE_URL", "http://gpu.invalid")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Watercolor attempted to use diffusion")
+
+    monkeypatch.setattr(sdxl_module.sdxl_inpainting, "inpaint", unexpected)
+    body = {
+        "imageBase64": _img_to_b64(image), "maskBase64": _mask_to_b64(mask),
+        "dilation": 0, "feather": 0, "task": "restyle", "prompt": "a water-colour painting",
+        "mode": "quality", "allowRemoteGpu": True,
+    }
+    reply = client.post("/inpaint", json={**body, "seed": 42})
+    assert reply.status_code == 200, reply.text
+    result = reply.json()
+    assert result["route"] == "watercolor" and result["device"] == "cpu"
+    assert result["executionScope"] == "local" and result["isGenerative"] is False
+    patch = np.asarray(_assert_patch_preserves_unmasked_pixels(result, image, mask))
+    assert not np.array_equal(patch[mask > 0, :3], np.asarray(image)[mask > 0])
+    assert np.flatnonzero(patch[75, 28:165, 0] < 90).tolist() == list(range(30, 50))
+    repeated = client.post("/inpaint", json={**body, "seed": 43})
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["patchPngBase64"] == result["patchPngBase64"]
+
+
+@pytest.mark.parametrize("accept_retry", [True, False])
+def test_restyle_retries_with_less_strength_and_rejects_geometry_changes(monkeypatch, accept_retry):
+    image = Image.new("RGB", (320, 240), (64, 72, 80))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((85, 42, 158, 191), outline=(235, 230, 220), width=9)
+    draw.ellipse((169, 67, 246, 164), fill=(207, 209, 215))
+    mask = np.zeros((240, 320), np.uint8)
+    mask[24:218, 57:275] = 255
+    strengths = []
+    monkeypatch.setenv("GPU_SERVICE_URL", "http://gpu.invalid")
+    model = sdxl_module.SdxlInpainting()
+
+    def generate(source, _mask, seed, _deadline, prompt, strength, _guidance, allow_remote, *, pipeline):
+        assert pipeline == "img2img" and allow_remote
+        assert seed == 9 and prompt == "oil painting"
+        strengths.append(strength)
+        model._remote.stats = {"gpuSeconds": 2, "peakVramMb": 5000 - len(strengths), "energyWh": 0.01}
+        if accept_retry and strength == 0.25:
+            result = np.clip(np.asarray(source, dtype=np.int16) + 25, 0, 255).astype(np.uint8)
+            return Image.fromarray(result), source.size
+        return Image.new("RGB", source.size, (100, 100, 100)), source.size
+
+    monkeypatch.setattr(model, "inpaint", generate)
+    monkeypatch.setattr("app.services.inpainting_service.sdxl_inpainting", model)
+    reply = client.post("/inpaint", json={
+        "imageBase64": _img_to_b64(image), "maskBase64": _mask_to_b64(mask), "dilation": 0, "feather": 0,
+        "task": "restyle", "prompt": "oil painting", "seed": 9, "allowRemoteGpu": True,
+    })
+    assert strengths == [0.35, 0.25]
+    if not accept_retry:
+        assert reply.status_code == 422
+        assert "moved too much" in reply.json()["detail"]
+        assert "patchPngBase64" not in reply.json()
+        return
+    assert reply.status_code == 200, reply.text
+    result = reply.json()
+    assert result["modelId"] == sdxl_module.SDXL_RESTYLE_MODEL_ID
+    assert result["styleStrength"] == 0.25 and result["styleAttempts"] == 2
+    assert result["peakVramMb"] == 4999 and result["energyWh"] == 0.02
+    _assert_patch_preserves_unmasked_pixels(result, image, mask)
+
+
+def test_restyle_requires_image_to_image_support_from_the_remote_worker(monkeypatch):
+    monkeypatch.setenv("GPU_SERVICE_URL", "http://gpu.invalid")
+    seen = []
+
+    def old_worker(url, **kwargs):
+        seen.append(kwargs["json"]["pipeline"])
+        response = {"width": 64, "height": 64, "imageBase64": _img_to_b64(Image.new("RGB", (64, 64)))}
+        return httpx.Response(200, json=response, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(sdxl_module.httpx, "post", old_worker)
+    model = sdxl_module.SdxlInpainting()
+    with pytest.raises(sdxl_module.SdxlUnavailable, match="updated image-to-image"):
+        model.inpaint(
+            Image.new("RGB", (64, 64)), Image.new("L", (64, 64)), 0, float("inf"),
+            allow_remote=True, pipeline="img2img",
+        )
+    assert seen == ["img2img"]
 
 
 def test_large_or_busy_holes_are_sent_to_the_better_model():

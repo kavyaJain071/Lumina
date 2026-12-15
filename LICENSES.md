@@ -3,7 +3,8 @@
 | Model | Use in Lumina | License and source |
 | --- | --- | --- |
 | SDXL Inpainting 0.1 | Local Smart Remove Quality checkpoint | CreativeML Open RAIL++-M. [Model and terms](https://huggingface.co/diffusers/stable-diffusion-xl-1.0-inpainting-0.1) |
-| LCM-LoRA SDXL | Six-step SDXL Inpainting adapter | Open RAIL++. [Adapter and terms](https://huggingface.co/latent-consistency/lcm-lora-sdxl) |
+| SDXL Base 1.0 | Image-to-image restyle checkpoint | CreativeML Open RAIL++-M. [Model and terms](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) |
+| LCM-LoRA SDXL | Few-step SDXL inpainting and image-to-image adapter | Open RAIL++. [Adapter and terms](https://huggingface.co/latent-consistency/lcm-lora-sdxl) |
 | Grounding DINO tiny | Finds things in the photo by name | Apache-2.0. [Model](https://huggingface.co/IDEA-Research/grounding-dino-tiny) |
 | Segment Anything ViT-B | Outlines found or tapped objects | Apache-2.0. [Model](https://huggingface.co/facebook/sam-vit-base) |
 | Big-LaMa | Local object removal | Apache-2.0. [Source](https://github.com/advimman/lama), loaded with [simple-lama-inpainting](https://github.com/enesmsahin/simple-lama-inpainting) |

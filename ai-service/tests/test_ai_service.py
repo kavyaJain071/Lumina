@@ -269,6 +269,37 @@ def test_quality_inpainting_uses_sdxl_and_preserves_patch(monkeypatch):
     _assert_patch_preserves_unmasked_pixels(result, img, effective_mask)
 
 
+def test_restyle_pipeline_conditions_on_the_whole_source_photo(monkeypatch):
+    model = sdxl_inpainting.SdxlInpainting()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    source = Image.new("RGB", (128, 96), (114, 151, 205))
+    mask = Image.new("L", source.size, 255)
+
+    def transform(**kwargs):
+        assert kwargs["image"].getpixel((200, 200)) == (114, 151, 205)
+        assert {"mask_image", "width", "height"}.isdisjoint(kwargs)
+        assert kwargs["strength"] == 0.35
+        assert kwargs["num_inference_steps"] == sdxl_inpainting.RESTYLE_STEPS
+        return SimpleNamespace(images=[kwargs["image"]])
+
+    pipeline = Mock(side_effect=transform)
+    load_pipeline = Mock(return_value=pipeline)
+    monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace(
+        LCMScheduler=SimpleNamespace(from_config=Mock()),
+        StableDiffusionXLImg2ImgPipeline=SimpleNamespace(from_pretrained=load_pipeline),
+    ))
+    result, inference_size = model.inpaint(
+        source, mask, 42, sdxl_inpainting.monotonic() + 30, "watercolor", 0.35, pipeline="img2img",
+    )
+    load_pipeline.assert_called_once_with(
+        sdxl_inpainting.SDXL_RESTYLE_MODEL_ID, torch_dtype=torch.float16, variant="fp16",
+        use_safetensors=True, local_files_only=True,
+    )
+    pipeline.enable_model_cpu_offload.assert_called_once()
+    assert result.size == source.size
+    assert inference_size == (768, 576)
+
+
 @pytest.mark.parametrize("failure, reason", [
     ("unavailable", "SDXL requires CUDA"),
     ("deadline", "SDXL timed out"),
@@ -294,7 +325,7 @@ def test_quality_inpainting_falls_back_once(monkeypatch, failure, reason):
         fallback_calls.append(crop.size)
         return crop, "local-full-frame"
 
-    monkeypatch.setattr(sdxl_inpainting, "_load_pipeline", lambda: pipeline)
+    monkeypatch.setattr(sdxl_inpainting, "_load_pipeline", lambda _kind: pipeline)
     monkeypatch.setattr(inpainting_service, "_inpaint_lama", lama)
     response = client.post("/inpaint", json={
         "imageBase64": _img_to_b64(img), "maskBase64": _mask_to_b64(mask), "mode": "quality",

@@ -37,11 +37,11 @@ export async function logSmartRemoveBenchmark(
   if (!data || typeof data !== 'object') return;
   const result = data as Record<string, unknown>;
   const { route } = result;
-  if (route !== 'lama' && route !== 'sdxl' && route !== 'stability') return;
+  if (route !== 'lama' && route !== 'sdxl' && route !== 'stability' && route !== 'watercolor') return;
 
   const record = {
     recordedAt: new Date().toISOString(),
-    workflow: 'smart-remove',
+    workflow: route === 'watercolor' ? 'restyle' : 'smart-remove',
     requestedMode: requestedMode === 'fast' || requestedMode === 'quality' ? requestedMode : 'balanced',
     route,
     device: label(result.device),

@@ -122,7 +122,7 @@ export function EditResult({ opIds, doc, conversation, onShowArea }: Props) {
             <Slider
               key={op.id}
               label="Strength"
-              min={10}
+              min={op.kind === 'restyle' ? 0 : 10}
               max={100}
               step={1}
               value={(op.opacity ?? 1) * 100}
@@ -139,7 +139,7 @@ export function EditResult({ opIds, doc, conversation, onShowArea }: Props) {
               {op.conversational?.regionLabel ?? op.operationName} · {op.maskAreaPercent}% of the photo ·{' '}
               {op.segmentationMethod}
             </dd>
-            <dt>Model</dt>
+            <dt>{op.kind === 'restyle' && !op.isGenerative ? 'Method' : 'Model'}</dt>
             <dd>{op.conversational ? op.conversational.modelUsed ?? 'None (parametric)' : op.inpaintingModel}</dd>
             {op.conversational?.slmModelId && (
               <>

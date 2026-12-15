@@ -47,7 +47,9 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps -e SLM_ENABLED=false
 | Outline them | SAM ViT-B | Your computer |
 | Read requests the rules can't (optional, off by default) | Qwen2.5-1.5B-Instruct | Your computer |
 | Remove objects | Big-LaMa | Your computer |
-| Large or textured removals, new content, restyling | SDXL Inpainting + LCM-LoRA (6 steps) | GPU only |
+| Large or textured removals and new content | SDXL Inpainting + LCM-LoRA (6 scheduled steps) | GPU only |
+| Watercolor restyling | Edge-aware color washes and paper texture | Local CPU |
+| Other restyling | SDXL Base image-to-image + LCM-LoRA | GPU only |
 
 Licenses are listed in [LICENSES.md](LICENSES.md). No model was trained or fine-tuned for this project.
 
@@ -110,7 +112,7 @@ current terms. Edits read this way name the model under Details. Tested with `ge
 
 ## Borrowed GPU (optional)
 
-Without one, everything except new content and restyling works, and removals use LaMa.
+On CPU, removals use LaMa and watercolor uses a local filter. Add, replace, and other generative styles require a GPU.
 
 1. Push your branch to GitHub, or upload the `ai-service` folder to the notebook.
 2. Run [gpu/lumina_gpu.ipynb](gpu/lumina_gpu.ipynb) on a T4.
@@ -150,12 +152,16 @@ python -m pip install -r requirements-sdxl.txt
 python -c 'import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name())'
 huggingface-cli download diffusers/stable-diffusion-xl-1.0-inpainting-0.1 \
   --include '*.json' '*.txt' '*.model' '*.fp16.safetensors'
+huggingface-cli download stabilityai/stable-diffusion-xl-base-1.0 \
+  --include '*.json' '*.txt' '*.model' '*.fp16.safetensors'
 huggingface-cli download latent-consistency/lcm-lora-sdxl \
   --include 'pytorch_lora_weights.safetensors'
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Use the same `HF_HOME` for download and serving if you set a custom cache. If CUDA or the cached weights are unavailable, or SDXL times out or runs out of memory, a removal falls back to LaMa and its card says why. New content is never made by LaMa. See the [model license register](LICENSES.md).
+
+For Smart Remove in chat, review the highlighted area, then use Paint, Erase, Grow or Shrink to cover the object and its edges. The removal uses the reviewed mask. Quality mode fills the masked part of the source crop from its surroundings before SDXL runs. Watercolor applies edge-aware color smoothing and paper texture directly to the source pixels on CPU. Its strength can be adjusted after applying it. For other restyles, SDXL starts from the source image and the edge check can request one softer attempt. Review the result before exporting.
 
 ### Record Smart Remove and Relight benchmarks
 

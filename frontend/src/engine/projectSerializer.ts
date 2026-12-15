@@ -394,7 +394,8 @@ export function buildAiDisclosureReport(doc: DocumentTab) {
       id: op.id,
       operationName: op.operationName,
       enabled: op.enabled,
-      classification: op.conversational ? op.conversational.executionType : op.isGenerative ? 'generative' : 'ai-assisted',
+      classification: op.conversational?.executionType ??
+        (op.isGenerative ? 'generative' : op.kind === 'restyle' ? 'parametric' : 'ai-assisted'),
       pixelGeneration: op.conversational ? op.conversational.pixelGeneration : op.isGenerative ? 'Masked region reconstructed' : 'None',
       modelUsed: op.conversational ? op.conversational.modelUsed ?? 'None (Parametric)' : op.inpaintingModel,
       command: op.conversational?.rawCommand,

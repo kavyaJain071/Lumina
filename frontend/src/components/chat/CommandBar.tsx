@@ -24,6 +24,7 @@ interface Props {
   /** Area tools are offered where the screen has no toolbar of its own. */
   areaTool?: ToolId;
   onAreaTool?: (tool: ToolId) => void;
+  onMorphSelection?: (delta: number) => void;
   selectionDocId?: string;
 }
 
@@ -33,12 +34,13 @@ const AREA_TOOLS: [ToolId, string][] = [
   ['selection-brush-sub', 'Erase'],
 ];
 
-export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, selectionDocId }: Props) {
+export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, onMorphSelection, selectionDocId }: Props) {
   const [text, setText] = useState('');
   const [listening, setListening] = useState(false);
   const recognition = useRef<SpeechRecognitionLike | null>(null);
   const busy = conversation.stage !== null;
   const reviewingRelight = conversation.reviewDoc !== null;
+  const removalArea = conversation.removalArea;
   const Speech = speechApi();
 
   const toggleMic = () => {
@@ -88,10 +90,23 @@ export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, se
         </div>
       )}
       {conversation.pending && !conversation.askingGpu && !busy && (
-        <div className="command-confirm">
-          <button type="button" className="primary" onClick={conversation.confirm}>Confirm</button>
-          <button type="button" onClick={conversation.cancelPending}>Cancel</button>
-        </div>
+        <>
+          {removalArea && (
+            <div className="command-status" aria-live="polite">
+              {removalArea.warning ?? `Selected area: ${removalArea.areaPercent}%`}
+            </div>
+          )}
+          <div className="command-confirm">
+            {removalArea?.valid && onMorphSelection && (
+              <>
+                <button type="button" onClick={() => onMorphSelection(2)}>Grow</button>
+                <button type="button" onClick={() => onMorphSelection(-2)}>Shrink</button>
+              </>
+            )}
+            <button type="button" className="primary" onClick={conversation.confirm}>Confirm</button>
+            <button type="button" onClick={conversation.cancelPending}>Cancel</button>
+          </div>
+        </>
       )}
       {busy && (
         <div className="command-status" role="status">

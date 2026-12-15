@@ -5,6 +5,7 @@ import {
   expandMaskWithShadows,
   localInpaintRegion,
   morphMask,
+  runGenerativeEdit,
   runSmartRemovePipeline,
   segmentObjectFromPoints,
   validateMaskForInpaint,
@@ -75,6 +76,10 @@ describe('Smart Remove Engine', () => {
     expect(hugeRes.valid).toBe(true);
     expect(hugeRes.areaPercent).toBe(100);
     expect(hugeRes.warning).toBeTruthy();
+
+    const broad = new Uint8Array(100);
+    broad.fill(255, 0, 37);
+    expect(validateMaskForInpaint(broad, 10, 10).warning).toContain('37%');
   });
 
   it('inpaints strictly inside the mask and leaves outside pixels transparent on the patch', () => {
@@ -176,6 +181,25 @@ describe('Smart Remove variants', () => {
     const { op, bodies } = await run(1, [success()]);
     expect(bodies).toHaveLength(1);
     expect(op.variants).toHaveLength(1);
+  });
+
+  it('keeps watercolor local despite existing remote consent and reports a CPU edit', async () => {
+    vi.stubGlobal('sessionStorage', { getItem: () => 'yes' });
+    const fetchMock = vi.fn().mockResolvedValue(success({
+      route: 'watercolor', modelUsed: 'Watercolor filter (CPU)', isGenerative: false,
+    }));
+    global.fetch = fetchMock;
+    try {
+      const op = await runGenerativeEdit({
+        layerCanvas: makeCanvas(24, 24), layerId: 'layer-1', mask: new Uint8Array(24 * 24).fill(255),
+        kind: 'restyle', prompt: 'watercolour artwork', label: 'Watercolor',
+      });
+      const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+      expect(body).toMatchObject({ task: 'restyle', mode: 'fast', allowRemoteGpu: false });
+      expect(op).toMatchObject({ kind: 'restyle', isGenerative: false, inpaintingModel: 'Watercolor filter (CPU)', opacity: 1 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not retry an engine that fell back, and reports why', async () => {

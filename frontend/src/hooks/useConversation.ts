@@ -1,11 +1,12 @@
 /** Chat state: runs requests, applies their results and remembers what each reply changed. */
-import { Dispatch, SetStateAction, useCallback, useRef, useState } from 'react';
+import { Dispatch, SetStateAction, useCallback, useMemo, useRef, useState } from 'react';
 import { getLayerStateSignature, getWorkingLayerCanvas } from '../engine/compositor';
 import { confirmPending, ConversationContext, executePlan, PendingAction, runCommand, Turn } from '../engine/conversation';
+import { isLocalWatercolor } from '../engine/generativeRules';
 import { pushHistory } from '../engine/history';
 import { ConversationalOperationPlan } from '../engine/operationPlanner';
 import { scaleIntensity } from '../engine/refine';
-import { GPU_CONSENT_KEY } from '../engine/smartRemove';
+import { GPU_CONSENT_KEY, validateMaskForInpaint } from '../engine/smartRemove';
 import { combineSelections } from '../engine/selection';
 import { AiEditOperation, DocumentTab, InpaintMode, Layer, SelectionState } from '../engine/types';
 import { getOrAnalyzeVisualContext } from '../engine/visualContext';
@@ -78,6 +79,14 @@ export function useConversation(options: Options) {
     selection: activeReview.showArea ? activeReview.selection : null,
   } : null;
   const askingGpu = pendingAction !== null && asked === pendingAction;
+  const selection = doc?.selection;
+  const width = doc?.width ?? 0;
+  const height = doc?.height ?? 0;
+  const reviewingRemoval = pendingAction?.type === 'remove';
+  const removalArea = useMemo(
+    () => reviewingRemoval && selection?.active ? validateMaskForInpaint(selection.mask, width, height) : null,
+    [reviewingRemoval, selection, width, height]
+  );
 
   const say = useCallback((docId: string, message: Omit<ChatMessage, 'id'>) => {
     setThreads((all) => ({ ...all, [docId]: [...(all[docId] ?? []).slice(-40), { ...message, id: newId() }] }));
@@ -264,9 +273,10 @@ export function useConversation(options: Options) {
   const confirm = useCallback(() => {
     if (!doc || !pendingAction) return;
     const generating = pendingAction.type === 'generate';
+    const localWatercolor = generating && isLocalWatercolor(pendingAction.kind, pendingAction.prompt);
     const answer = sessionStorage.getItem(GPU_CONSENT_KEY);
     // A removal can be done here, so "no" is remembered; new content asks again.
-    if (remoteGpu && answer !== 'yes' && (generating || answer === null)) {
+    if (remoteGpu && !localWatercolor && answer !== 'yes' && (generating || answer === null)) {
       setAsked(pendingAction);
       say(doc.id, {
         from: 'lumina',
@@ -357,6 +367,7 @@ export function useConversation(options: Options) {
     applyReview,
     cancelReview,
     toggleReviewArea,
+    removalArea,
     clearSelection,
     lastOpId,
     submit,

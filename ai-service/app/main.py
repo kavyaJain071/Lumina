@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.config import INFERENCE_TIMEOUT_SEC, MAX_CONCURRENT_JOBS
 from app.services.grounding_service import grounding_service
-from app.services.inpainting_service import GenerationUnavailable, InpaintTask, InpaintMode, inpainting_service
+from app.services.inpainting_service import GenerationUnavailable, InpaintTask, InpaintMode, RestyleChangedStructure, inpainting_service
 from app.services.model_manager import model_manager
 from app.services.preprocessing import decode_base64_image, decode_base64_mask
 from app.services.segmentation_service import segmentation_service
@@ -269,5 +269,7 @@ async def inpaint_endpoint(req: InpaintRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except GenerationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RestyleChangedStructure as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Inpainting failed: {exc}") from exc

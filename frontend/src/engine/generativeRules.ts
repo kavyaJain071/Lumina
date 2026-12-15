@@ -1,4 +1,4 @@
-/** Requests that need new pixels: replace something, add something, or restyle the photo. */
+/** Requests to replace something, add something, or restyle the photo. */
 import { RegionSpec } from './types';
 import { findObjectMention, isPluralName } from './objectWords';
 
@@ -17,7 +17,12 @@ export const ARTIST_REFUSAL =
   'I don’t copy a named artist’s style. Name a medium instead, such as watercolor, oil painting or pencil sketch.';
 
 const STYLES =
-  /\b(water ?colou?r|oil painting|pencil sketch|sketch|charcoal drawing|line art|anime|cartoon|comic(?: book)?|pixel art|impressionist(?: painting)?|ink wash|ink drawing|pop art|claymation|low poly|stained glass|painting)\b/;
+  /\b(water[ -]?colou?r|oil painting|pencil sketch|sketch|charcoal drawing|line art|anime|cartoon|comic(?: book)?|pixel art|impressionist(?: painting)?|ink wash|ink drawing|pop art|claymation|low poly|stained glass|painting)\b/;
+
+export function isLocalWatercolor(kind: GenerativeRequest['kind'], prompt: string): boolean {
+  return kind === 'restyle' && /\bwater[ -]?colou?r\b/i.test(prompt);
+}
+
 const NAMED_ARTIST =
   /\bin the style of\s+(?!a\b|an\b|the\b)|\b(?:like|by)\s+(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|dali|dalí|ghibli|miyazaki|rembrandt|klimt)\b|\b(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|ghibli|miyazaki|klimt)\b/;
 const IDENTITY = /\b(face|eyes?|nose|lips?|mouth|teeth|skin|hair|beard|age|smile|body|weight)\b/;
