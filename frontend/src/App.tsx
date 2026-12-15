@@ -336,6 +336,8 @@ export default function App() {
     }, []),
   });
 
+  const chatRelightPreview = !proMode || (rightTab === 'ai' && aiSubTab === 'conversational') ? conversation.reviewDoc : null;
+
   // A mask being refined is measured as its preview; otherwise the latest edit is.
   const measuredRelightOpId = relightPreview?.canApply ? relightPreview.result.id : conversation.lastOpId;
   const loggedOpsRef = useRef(new Set<string>());
@@ -1294,11 +1296,13 @@ export default function App() {
 
         {activeDoc ? (
           <CanvasViewport
-            doc={comparing ? { ...activeDoc, aiOperations: [], selection: null } : relightPreview?.doc ?? activeDoc}
+            doc={comparing ? { ...activeDoc, aiOperations: [], selection: null } : chatRelightPreview ?? relightPreview?.doc ?? activeDoc}
             measuredRelightOpId={measuredRelightOpId}
             onRelightMeasured={onRelightMeasured}
             activeTool={
-              !proMode ? areaTool : relightPreview && activeTool !== 'hand' && activeTool !== 'zoom' ? 'none' : activeTool
+              chatRelightPreview || (relightPreview && activeTool !== 'hand' && activeTool !== 'zoom')
+                ? 'none'
+                : proMode ? activeTool : areaTool
             }
             editingMask={editingMask}
             brush={brush}
@@ -1331,7 +1335,7 @@ export default function App() {
             }
             onPickColor={pickColor}
             onDropFiles={handleOpenImageFiles}
-            showSelectionMaskOverlay={!proMode || Boolean(relightPreview) || srShowMaskOverlay}
+            showSelectionMaskOverlay={!proMode || Boolean(chatRelightPreview || relightPreview) || srShowMaskOverlay}
             smartRemoveStatus={
               srSegmenting || srProcessing
                 ? {

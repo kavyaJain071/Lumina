@@ -7,7 +7,7 @@ import { ConversationalOperationPlan } from '../engine/operationPlanner';
 import { scaleIntensity } from '../engine/refine';
 import { GPU_CONSENT_KEY } from '../engine/smartRemove';
 import { combineSelections } from '../engine/selection';
-import { AiEditOperation, DocumentTab, InpaintMode, Layer } from '../engine/types';
+import { AiEditOperation, DocumentTab, InpaintMode, Layer, SelectionState } from '../engine/types';
 import { getOrAnalyzeVisualContext } from '../engine/visualContext';
 
 export interface ChatMessage {
@@ -41,11 +41,22 @@ function editableLayer(doc: DocumentTab): Layer | undefined {
 
 const newId = () => crypto.randomUUID();
 
+type EditTurn = Extract<Turn, { kind: 'edit' }>;
+
+interface RelightReview {
+  source: DocumentTab;
+  edit: EditTurn;
+  operations: AiEditOperation[];
+  selection: SelectionState | null;
+  showArea: boolean;
+}
+
 export function useConversation(options: Options) {
   const { doc, setTabs, inpaintMode, useLanguageModel, remoteGpu, onUndo, onRedo, onAskForArea } = options;
   const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({});
   const [stage, setStage] = useState<string | null>(null);
   const [pending, setPending] = useState<{ docId: string; action: PendingAction } | null>(null);
+  const [review, setReview] = useState<RelightReview | null>(null);
   const [lastOpId, setLastOpId] = useState<string | undefined>(undefined);
   // The waiting edit whose GPU question is on screen.
   const [asked, setAsked] = useState<PendingAction | null>(null);
@@ -53,6 +64,19 @@ export function useConversation(options: Options) {
 
   const messages = (doc && threads[doc.id]) || [];
   const pendingAction = pending && doc && pending.docId === doc.id ? pending.action : null;
+  // A resolved mask is valid for the image and edit stack it was prepared against.
+  const activeReview = review && doc && review.source.id === doc.id &&
+    review.source.layers === doc.layers && review.source.aiOperations === doc.aiOperations &&
+    review.source.activeLayerId === doc.activeLayerId &&
+    review.source.width === doc.width && review.source.height === doc.height ? review : null;
+  const reviewDoc = activeReview && doc ? {
+    ...(activeReview.edit.baseDoc ?? doc),
+    zoom: doc.zoom,
+    panX: doc.panX,
+    panY: doc.panY,
+    aiOperations: activeReview.operations,
+    selection: activeReview.showArea ? activeReview.selection : null,
+  } : null;
   const askingGpu = pendingAction !== null && asked === pendingAction;
 
   const say = useCallback((docId: string, message: Omit<ChatMessage, 'id'>) => {
@@ -71,6 +95,15 @@ export function useConversation(options: Options) {
     [setTabs]
   );
 
+  const commitEdit = useCallback((edit: EditTurn, source: DocumentTab) => {
+    changeDoc(source.id, edit.ops[0].operationName, (current) => {
+      const base = edit.baseDoc && current === source ? edit.baseDoc : current;
+      return { ...base, selection: null, aiOperations: [...(base.aiOperations ?? []), ...edit.ops] };
+    });
+    setLastOpId(edit.ops[edit.ops.length - 1].id);
+    say(source.id, { from: 'lumina', text: edit.text, notes: edit.notes, opIds: edit.ops.map((op) => op.id) });
+  }, [changeDoc, say]);
+
   const apply = useCallback(
     (turn: Turn, source: DocumentTab, command: string) => {
       const docId = source.id;
@@ -87,13 +120,21 @@ export function useConversation(options: Options) {
           say(docId, { from: 'lumina', text: turn.text });
           return;
         case 'edit':
-          changeDoc(docId, turn.ops[0].operationName, (current) => {
-            const base = turn.baseDoc && current === source ? turn.baseDoc : current;
-            return { ...base, selection: null, aiOperations: [...(base.aiOperations ?? []), ...turn.ops] };
-          });
-          setLastOpId(turn.ops[turn.ops.length - 1].id);
-          say(docId, { from: 'lumina', text: turn.text, notes: turn.notes, opIds: turn.ops.map((o) => o.id) });
+          commitEdit(turn, source);
           return;
+        case 'preview': {
+          const { edit } = turn;
+          const base = edit.baseDoc ?? source;
+          const [op] = edit.ops;
+          let selection = combineSelections(null, op.maskData, base.width, base.height, 'replace');
+          for (const sub of op.conversational?.subOperations?.slice(1) ?? []) {
+            selection = combineSelections(selection, sub.maskData, base.width, base.height, 'add');
+          }
+          setPending(null);
+          setReview({ source, edit, operations: [...(base.aiOperations ?? []), ...edit.ops], selection, showArea: true });
+          say(docId, { from: 'lumina', text: turn.text });
+          return;
+        }
         case 'refine':
           changeDoc(docId, 'Refine edit', (current) => ({
             ...current,
@@ -124,7 +165,7 @@ export function useConversation(options: Options) {
         }
       }
     },
-    [changeDoc, onAskForArea, onRedo, onUndo, say, setTabs]
+    [changeDoc, commitEdit, onAskForArea, onRedo, onUndo, say, setTabs]
   );
 
   const run = useCallback(
@@ -174,6 +215,7 @@ export function useConversation(options: Options) {
     (command: string) => {
       const text = command.trim();
       if (!text || !doc) return;
+      setReview(null);
       say(doc.id, { from: 'you', text });
       // A new request replaces one that was still waiting for confirmation.
       if (pendingAction) {
@@ -190,11 +232,26 @@ export function useConversation(options: Options) {
   const choose = useCallback(
     (choice: NonNullable<ChatMessage['choices']>[number]) => {
       if (!doc) return;
+      setReview(null);
       say(doc.id, { from: 'you', text: choice.label });
       void run(choice.command, (context) => executePlan(choice.command, choice.plan, context));
     },
     [doc, run, say]
   );
+
+  const applyReview = () => {
+    if (!doc || !activeReview) return;
+    setReview(null);
+    commitEdit(activeReview.edit, doc);
+  };
+
+  const cancelReview = () => {
+    if (!doc || !activeReview) return;
+    setReview(null);
+    say(doc.id, { from: 'lumina', text: 'Cancelled. Nothing changed.' });
+  };
+
+  const toggleReviewArea = () => setReview((current) => current && { ...current, showArea: !current.showArea });
 
   const perform = useCallback(() => {
     if (!pendingAction) return;
@@ -295,6 +352,11 @@ export function useConversation(options: Options) {
     messages,
     stage,
     pending: pendingAction,
+    reviewDoc,
+    showingReviewArea: activeReview?.showArea ?? false,
+    applyReview,
+    cancelReview,
+    toggleReviewArea,
     clearSelection,
     lastOpId,
     submit,
