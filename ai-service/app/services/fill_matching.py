@@ -57,6 +57,28 @@ def enlarge_for_generation(rgb: np.ndarray, mask: np.ndarray) -> tuple[np.ndarra
     return image, hole
 
 
+def _continue_surroundings(image: np.ndarray, hole: np.ndarray) -> np.ndarray:
+    height, width = hole.shape
+    scale = min(1.0, 256 / max(width, height))
+    small_size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    small = cv2.resize(image, small_size, interpolation=cv2.INTER_AREA)
+    # Keep thin mask features when downsampling so their original pixels cannot seed the fill.
+    small_hole = cv2.resize(hole.astype(np.float32), small_size, interpolation=cv2.INTER_AREA)
+    small_hole = (small_hole > 0).astype(np.uint8) * 255
+    if small_hole.all():
+        return np.full_like(image, 128)
+    filled = cv2.inpaint(small, small_hole, 5, cv2.INPAINT_TELEA)
+    return cv2.resize(filled, (width, height), interpolation=cv2.INTER_CUBIC)
+
+
+def prepare_removal(rgb: np.ndarray, hole: np.ndarray) -> np.ndarray:
+    """Remove the old object's pixels from SDXL's starting image."""
+    image = rgb.copy()
+    inside = hole > 0
+    image[inside] = _continue_surroundings(rgb, hole)[inside]
+    return image
+
+
 def prepare_new_object(rgb: np.ndarray, mask: np.ndarray, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """
     Input for drawing a new object. SDXL keeps much of what it is handed, so the
@@ -67,10 +89,7 @@ def prepare_new_object(rgb: np.ndarray, mask: np.ndarray, seed: int = 0) -> tupl
     image, hole = enlarge_for_generation(rgb, mask)
     size = (hole.shape[1], hole.shape[0])
 
-    small = 256 / max(size)
-    shrunk = cv2.resize(image, None, fx=small, fy=small, interpolation=cv2.INTER_AREA)
-    shrunk_hole = cv2.resize(hole, (shrunk.shape[1], shrunk.shape[0]), interpolation=cv2.INTER_NEAREST)
-    base = cv2.resize(cv2.inpaint(shrunk, shrunk_hole, 5, cv2.INPAINT_TELEA), size).astype(np.float32)
+    base = _continue_surroundings(image, hole).astype(np.float32)
 
     rng = np.random.default_rng(seed)
     coarse = rng.normal(0.0, 1.0, (size[1] // 8 + 2, size[0] // 8 + 2, 3)).astype(np.float32)
@@ -89,6 +108,29 @@ def barely_changed(original: np.ndarray, result: np.ndarray, mask: np.ndarray) -
         - cv2.GaussianBlur(result.astype(np.float32), (0, 0), 2.0)
     ).max(axis=2)
     return float(np.mean(difference[hole] > 30.0)) < 0.01
+
+
+def preserves_style_structure(original: np.ndarray, result: np.ndarray, mask: np.ndarray) -> bool:
+    """Compare prominent edges with a small tolerance for softer paint boundaries."""
+    height, width = mask.shape
+    scale = min(1.0, 384 / max(width, height))
+    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    area = cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST) > 10
+
+    def edges(image: np.ndarray) -> np.ndarray:
+        gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+        gray = cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
+        return (cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 1.0), 35, 90) > 0) & area
+
+    before, after = edges(original), edges(result)
+    before_count, after_count = np.count_nonzero(before), np.count_nonzero(after)
+    if before_count < 16:
+        return after_count <= max(16, 0.035 * np.count_nonzero(area))
+    tolerance = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    near_before = cv2.dilate(before.astype(np.uint8), tolerance) > 0
+    near_after = cv2.dilate(after.astype(np.uint8), tolerance) > 0
+    matched = np.count_nonzero(before & near_after) + np.count_nonzero(after & near_before)
+    return matched / (before_count + after_count) >= 0.70
 
 
 def is_hard_fill(original: np.ndarray, mask: np.ndarray) -> bool:

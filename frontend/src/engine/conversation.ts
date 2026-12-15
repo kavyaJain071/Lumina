@@ -5,6 +5,7 @@
 import { AiEditorActionPlan, executeAiEditorCommands, planAiEditorActions } from './aiActionPlanner';
 import { getLayerStateSignature, getWorkingLayerCanvas } from './compositor';
 import { describeEdits, placeName } from './describe';
+import { isLocalWatercolor } from './generativeRules';
 import { formatRegionLabel } from './intentParser';
 import { AmbiguousRegionError, locateObjects, RegionNotFoundError } from './locate';
 import { ConversationalOperationPlan, PlannedOperationItem, planConversationalOperations } from './operationPlanner';
@@ -261,7 +262,7 @@ export async function executePlan(
       const names = targets.map((t) => placeName(t.label)).join(' and ');
       return {
         kind: 'confirm',
-        text: `Remove ${names}? Check the highlighted area, then press Confirm.`,
+        text: `Remove ${names}? Check that the highlight covers the whole object. Refine the area before confirming.`,
         pending: { type: 'remove', targets, selectionMask: union, then: adjustments, command },
       };
     }
@@ -380,56 +381,40 @@ function stillCovered(mask: Uint8Array, found: Uint8Array): number {
   return total ? shared / total : 0;
 }
 
-/** Grow a removal mask in proportion to the object, so no rim of it is left behind. */
-export function removalDilation(areaPixels: number): number {
-  return Math.max(4, Math.min(30, Math.round(Math.sqrt(areaPixels) * 0.04)));
-}
-
 async function removeOne(
   target: Removal,
   doc: DocumentTab,
   context: ConversationContext
 ): Promise<{ op: AiEditOperation; stillThere: boolean }> {
   const { layer } = context;
-  const run = async (extra: number) => {
-    const selection = combineSelections(null, target.mask, doc.width, doc.height, 'replace');
-    if (!selection) throw new Error('There is nothing selected to remove.');
-    const area = validateMaskForInpaint(target.mask, doc.width, doc.height).areaPixels;
-    return runSmartRemovePipeline({
-      layerCanvas: getWorkingLayerCanvas(doc, layer),
-      layerId: layer.id,
-      selection,
-      mode: context.inpaintMode,
-      dilation: removalDilation(area) + extra,
-      feather: 4,
-      includeShadow: true,
-      variantCount: 1,
-      prompt: target.query,
-      segmentationMethod: 'Found by name or selected',
-      signal: context.signal,
-    });
-  };
-  const remains = async (op: AiEditOperation) => {
-    if (!target.query) return false;
-    try {
-      const after = getWorkingLayerCanvas({ ...doc, aiOperations: [...(doc.aiOperations ?? []), op] }, layer);
-      const { instances } = await locateObjects(after, target.query, context.signal);
-      return instances.some((i) => stillCovered(target.mask, i.mask) > 0.5);
-    } catch (err) {
-      if (context.signal?.aborted) throw err;
-      return false;
-    }
-  };
-
-  let op = await run(0);
+  const selection = combineSelections(null, target.mask, doc.width, doc.height, 'replace');
+  if (!selection) throw new Error('There is nothing selected to remove.');
+  const op = await runSmartRemovePipeline({
+    layerCanvas: getWorkingLayerCanvas(doc, layer),
+    layerId: layer.id,
+    selection,
+    mode: context.inpaintMode,
+    dilation: 0,
+    feather: 0,
+    includeShadow: false,
+    variantCount: 1,
+    prompt: target.query,
+    segmentationMethod: 'Reviewed selection',
+    signal: context.signal,
+  });
+  if (!target.query) return { op, stillThere: false };
   context.onStage?.('Checking the result');
-  if (!(await remains(op))) return { op, stillThere: false };
-  context.onStage?.('Trying again with a wider area');
-  op = await run(10);
-  return { op, stillThere: await remains(op) };
+  try {
+    const after = getWorkingLayerCanvas({ ...doc, aiOperations: [...(doc.aiOperations ?? []), op] }, layer);
+    const { instances } = await locateObjects(after, target.query, context.signal);
+    return { op, stillThere: instances.some((instance) => stillCovered(target.mask, instance.mask) > 0.5) };
+  } catch (err) {
+    if (context.signal?.aborted) throw err;
+    return { op, stillThere: false };
+  }
 }
 
-/** Runs a removal or generated edit after the person has confirmed the area. */
+/** Runs a removal or restyle after the person has confirmed the area. */
 export async function confirmPending(pending: PendingAction, context: ConversationContext): Promise<Turn> {
   const { doc, layer } = context;
   const selected = doc.selection?.active ? doc.selection.mask : null;
@@ -438,7 +423,8 @@ export async function confirmPending(pending: PendingAction, context: Conversati
     selected.length !== pending.selectionMask.length || selected.some((v, i) => v !== pending.selectionMask[i]);
 
   if (pending.type === 'generate') {
-    context.onStage?.('Creating new pixels on the GPU');
+    const watercolor = isLocalWatercolor(pending.kind, pending.prompt);
+    context.onStage?.(watercolor ? 'Applying the watercolor filter' : 'Creating new pixels on the GPU');
     let unchanged = false;
     const op = await runGenerativeEdit({
       layerCanvas: getWorkingLayerCanvas(doc, layer),
@@ -452,14 +438,17 @@ export async function confirmPending(pending: PendingAction, context: Conversati
         unchanged = true;
       },
     });
-    const text = unchanged
-      ? `The area barely changed, so "${pending.label.toLowerCase()}" may not have worked. Undo, then try a larger area or other words.`
-      : `Done: ${pending.label.toLowerCase()}. These pixels are AI-generated.`;
+    const text = op.isGenerative
+      ? unchanged
+        ? `The area barely changed, so "${pending.label.toLowerCase()}" may not have worked. Undo, then try a larger area or other words.`
+        : `Done: ${pending.label.toLowerCase()}. These pixels are AI-generated.`
+      : 'Applied the watercolor filter locally. Use Adjust to set the strength.';
     return { kind: 'edit', ops: [op], text, notes: [] };
   }
 
-  // A hand-corrected area replaces what was detected.
-  const targets: Removal[] = edited ? [{ label: 'selected area', mask: new Uint8Array(selected) }] : pending.targets;
+  // Keep the named target after refining a single mask so it can still be checked.
+  const refinedTarget = pending.targets.length === 1 ? pending.targets[0] : { label: 'selected area' };
+  const targets: Removal[] = edited ? [{ ...refinedTarget, mask: selected }] : pending.targets;
   const ops: AiEditOperation[] = [];
   const notes: string[] = [];
   let working = doc;
@@ -482,7 +471,8 @@ export async function confirmPending(pending: PendingAction, context: Conversati
     );
     if (tone) ops.push(tone);
   }
-  const removed = `Removed ${targets.map((t) => placeName(t.label)).join(' and ')}`;
+  const names = targets.map((t) => placeName(t.label)).join(' and ');
+  const removed = notes.length ? `Check the removal of ${names}` : `Removed ${names}`;
   const also = pending.then.length
     ? `. ${describeEdits(pending.then).replace(/^Done: /, 'Also ').replace(/\.$/, '')}`
     : '';

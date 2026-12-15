@@ -1,3 +1,4 @@
+import { isLocalWatercolor } from './generativeRules';
 import { featherMaskInPlace } from './selection';
 import { AiEditOperation, AiInpaintVariant, InpaintMode, Point, SelectionState } from './types';
 
@@ -299,12 +300,12 @@ export function validateMaskForInpaint(mask: Uint8Array, width: number, height: 
       error: 'Mask is empty. Click or scribble on an object first.',
     };
   }
-  if (areaPercent > 85) {
+  if (areaPercent >= 30) {
     return {
       valid: true,
       areaPixels,
       areaPercent,
-      warning: `Mask covers ${areaPercent}% of the image. Results may be less coherent on very large regions.`,
+      warning: `Mask covers ${areaPercent}% of the image. Tighten it around the object to preserve nearby detail.`,
     };
   }
   return { valid: true, areaPixels, areaPercent };
@@ -550,6 +551,7 @@ export async function segmentWithSam(opts: {
 
 interface InpaintResponse {
   route?: string;
+  isGenerative?: boolean;
   modelUsed?: string;
   region: { x: number; y: number; width: number; height: number };
   inferenceResolution?: { width: number; height: number };
@@ -570,9 +572,9 @@ interface InpaintRun {
 /** 'yes' once the person agrees, for this browser tab, to use the borrowed GPU. */
 export const GPU_CONSENT_KEY = 'lumina-gpu-consent';
 
-async function requestInpaint(body: object, signal?: AbortSignal): Promise<InpaintRun> {
+async function requestInpaint(body: object, signal?: AbortSignal, permitRemote = true): Promise<InpaintRun> {
   const allowRemoteGpu =
-    typeof sessionStorage !== 'undefined' && sessionStorage.getItem(GPU_CONSENT_KEY) === 'yes';
+    permitRemote && typeof sessionStorage !== 'undefined' && sessionStorage.getItem(GPU_CONSENT_KEY) === 'yes';
   const t0 = performance.now();
   const res = await fetch('/api/ai/inpaint', {
     method: 'POST',
@@ -623,12 +625,12 @@ export interface GenerativeEditOptions {
   onBarelyChanged?: () => void;
 }
 
-/** Creates new pixels with the diffusion model. There is no fallback: LaMa cannot follow a prompt. */
+/** Applies a prompted restyle, addition, or replacement to the confirmed area. */
 export async function runGenerativeEdit(opts: GenerativeEditOptions): Promise<AiEditOperation> {
   const { layerCanvas, mask, kind, prompt } = opts;
   const { width, height } = layerCanvas;
   const validation = validateMaskForInpaint(mask, width, height);
-  if (kind !== 'restyle' && !validation.valid) throw new Error(validation.error || 'Invalid mask');
+  if (!validation.valid) throw new Error(validation.error || 'Invalid mask');
 
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = width;
@@ -642,19 +644,26 @@ export async function runGenerativeEdit(opts: GenerativeEditOptions): Promise<Ai
   mctx.putImageData(image, 0, 0);
 
   const seed = Math.floor(Math.random() * 1_000_000);
+  const watercolor = isLocalWatercolor(kind, prompt);
+  const feather = kind === 'restyle' ? 0 : 4;
+  const mode = watercolor ? 'fast' : 'quality';
   const { json, patchCanvas, elapsedMs } = await requestInpaint(
     {
       imageBase64: layerCanvas.toDataURL('image/png'),
       maskBase64: maskCanvas.toDataURL('image/png'),
       dilation: 0,
-      feather: kind === 'restyle' ? 0 : 4,
-      mode: 'quality',
+      feather,
+      mode,
       task: kind,
       prompt,
       seed,
     },
-    opts.signal
+    opts.signal,
+    !watercolor
   );
+  if (watercolor && json.route !== 'watercolor') {
+    throw new Error('Restart the local AI service to enable the watercolor filter.');
+  }
   if (json.barelyChanged) opts.onBarelyChanged?.();
   const size = json.inferenceResolution ?? json.region;
   return {
@@ -670,13 +679,13 @@ export async function runGenerativeEdit(opts: GenerativeEditOptions): Promise<Ai
     maskAreaPercent: validation.areaPercent,
     segmentationMethod: 'Confirmed by you',
     inpaintingModel: json.modelUsed ?? 'SDXL',
-    processingMode: 'quality',
-    parameters: { dilation: 0, feather: 4, includeShadow: false },
+    processingMode: mode,
+    parameters: { dilation: 0, feather, includeShadow: false },
     seed,
     processingTimeMs: elapsedMs,
     resolutionProcessed: `${size.width}×${size.height}px`,
-    isGenerative: true,
-    aiFootprintEstimate: json.aiFootprintEstimate ?? 'Generative AI on GPU',
+    isGenerative: json.isGenerative ?? true,
+    aiFootprintEstimate: json.aiFootprintEstimate ?? (watercolor ? 'Local CPU filter' : 'Generative AI on GPU'),
     status: 'completed',
     variants: [{ id: crypto.randomUUID(), seed, label: 'Result', patchCanvas }],
     activeVariantIndex: 0,

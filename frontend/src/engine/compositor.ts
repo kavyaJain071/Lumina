@@ -16,6 +16,19 @@ function blendModeToCompositeOp(mode: BlendMode): GlobalCompositeOperation {
   }
 }
 
+function drawOperationPatch(ctx: CanvasRenderingContext2D, op: AiEditOperation): void {
+  const variant = op.variants[op.activeVariantIndex];
+  if (!variant || op.opacity === 0) return;
+  ctx.save();
+  ctx.globalAlpha = op.opacity ?? 1;
+  if (op.kind === 'restyle' && !op.isGenerative) {
+    // Recolor the layer without changing the alpha of its existing pixels.
+    ctx.globalCompositeOperation = 'source-atop';
+  }
+  ctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
+  ctx.restore();
+}
+
 const canvasIds = new WeakMap<HTMLCanvasElement, number>();
 let nextCanvasId = 1;
 
@@ -188,12 +201,7 @@ export function getWorkingLayerCanvas(doc: DocumentTab, layer: Layer): HTMLCanva
       }
       continue;
     }
-    const variant = op.variants[op.activeVariantIndex];
-    if (variant) {
-      ctx.globalAlpha = op.opacity ?? 1;
-      ctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
-      ctx.globalAlpha = 1;
-    }
+    drawOperationPatch(ctx, op);
   }
   return out;
 }
@@ -359,11 +367,7 @@ export function compositeDocument(
           onMeasured?.(op, performance.now() - startedAt);
           continue;
         }
-        const variant = op.variants[op.activeVariantIndex];
-        if (!variant) continue;
-        sctx.globalAlpha = op.opacity ?? 1;
-        sctx.drawImage(variant.patchCanvas, op.region.x, op.region.y);
-        sctx.globalAlpha = 1;
+        drawOperationPatch(sctx, op);
       }
     }
 

@@ -2,9 +2,11 @@
 import { placeName } from './describe';
 import { planConversationalOperations } from './operationPlanner';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConversationContext, removalDilation, runCommand, Turn } from './conversation';
+import { confirmPending, ConversationContext, runCommand, Turn } from './conversation';
 import { LocatedInstance, pickInstances } from './locate';
 import * as locate from './locate';
+import { combineSelections } from './selection';
+import * as smartRemove from './smartRemove';
 import { DEFAULT_ADJUSTMENTS, DocumentTab, Layer } from './types';
 
 const SIZE = 40;
@@ -153,6 +155,30 @@ describe('typed requests', () => {
     if (turn.kind === 'confirm') expect(columnsUsed(turn.pending.selectionMask)).toEqual([4, 5, 6, 7]);
   });
 
+  it('uses the reviewed mask once and reports when the named object is still visible', async () => {
+    const detector = objects({ lamp: [found(4, 8)] });
+    const ctx = context();
+    const turn = await runCommand('remove the lamp', ctx);
+    if (turn.kind !== 'confirm') throw new Error('Expected removal confirmation');
+    const mask = found(3, 9).mask;
+    ctx.doc.selection = combineSelections(null, mask, SIZE, SIZE, 'replace');
+    const remove = vi.spyOn(smartRemove, 'runSmartRemovePipeline').mockImplementation(async (opts) => ({
+      ...opts,
+      id: 'removed',
+      targetLayerId: ctx.layer.id,
+      enabled: false,
+    }) as unknown as Awaited<ReturnType<typeof smartRemove.runSmartRemovePipeline>>);
+    const result = edit(await confirmPending(turn.pending, ctx));
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(expect.objectContaining({
+      selection: expect.objectContaining({ mask }),
+      dilation: 0, feather: 0, includeShadow: false,
+    }));
+    expect(detector).toHaveBeenCalledTimes(2);
+    expect(result.text).toContain('Check the removal');
+    expect(result.notes[0]).toContain('may still be visible');
+  });
+
   it('changes nothing when the thing is not in the photo', async () => {
     objects({});
     const turn = await runCommand('remove the giraffe', context());
@@ -193,11 +219,6 @@ describe('choosing among matches', () => {
     expect(picked[0].box.x).toBe(0);
   });
 
-  it('grows the removal mask with the size of the object, within limits', () => {
-    expect(removalDilation(100)).toBe(4);
-    expect(removalDilation(90_000)).toBe(12);
-    expect(removalDilation(9_000_000)).toBe(30);
-  });
 });
 
 describe('area names in replies', () => {
