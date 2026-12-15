@@ -51,11 +51,14 @@ export type PendingAction =
       command: string;
     };
 
+type EditTurn = { kind: 'edit'; ops: AiEditOperation[]; text: string; notes: string[]; baseDoc?: DocumentTab };
+
 export type Turn =
   | { kind: 'message'; text: string; isError?: boolean }
   | { kind: 'history'; action: 'undo' | 'redo' }
   | { kind: 'document'; doc: DocumentTab; text: string }
-  | { kind: 'edit'; ops: AiEditOperation[]; text: string; notes: string[]; baseDoc?: DocumentTab }
+  | EditTurn
+  | { kind: 'preview'; text: string; edit: EditTurn }
   | { kind: 'refine'; opId: string; apply: (op: AiEditOperation) => AiEditOperation; text: string }
   | { kind: 'choose'; text: string; choices: { label: string; plan: ConversationalOperationPlan }[] }
   | { kind: 'confirm'; text: string; pending: PendingAction };
@@ -216,12 +219,13 @@ export async function runCommand(command: string, context: ConversationContext):
     return { kind: 'message', text: 'I could not find an edit in that. Try "brighten the sky" or "remove the lamp".' };
   }
   const turn = await executePlan(command, plan, { ...context, doc }, readBy);
+  if (turn.kind === 'preview') return { ...turn, edit: { ...turn.edit, baseDoc } };
   // Edits show the reader under Details. A request for confirmation has no card yet.
   if (readBy && turn.kind === 'confirm') return { ...turn, text: `${turn.text} (Read by ${readBy}.)` };
   return turn.kind === 'edit' ? { ...turn, baseDoc } : turn;
 }
 
-/** Finds each region, then applies tone edits at once and asks before changing pixels. */
+/** Finds each region and prepares the edit or review for chat. */
 export async function executePlan(
   command: string,
   plan: ConversationalOperationPlan,
@@ -269,12 +273,17 @@ export async function executePlan(
 
     const op = await buildToneEdit(command, adjustments, plan.summary, doc, context, readBy);
     if (!op) return { kind: 'message', text: 'That area is empty, so nothing changed.' };
-    return {
+    const edit: EditTurn = {
       kind: 'edit',
       ops: [op],
       text: describeEdits(adjustments),
       notes: (plan.unparsed ?? []).map((part) => `I didn't understand "${part}", so I skipped it.`),
     };
+    if (op.conversational?.subOperations?.some((item) => item.operationType === 'preset:Morning Light')) {
+      const scopes = op.conversational.regionLabel;
+      return { kind: 'preview', text: `Review the Morning Light preview for ${placeName(scopes)}.`, edit };
+    }
+    return edit;
   } catch (err) {
     return problem(err, plan);
   }

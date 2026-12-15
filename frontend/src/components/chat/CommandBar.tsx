@@ -39,6 +39,7 @@ export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, on
   const [listening, setListening] = useState(false);
   const recognition = useRef<SpeechRecognitionLike | null>(null);
   const busy = conversation.stage !== null;
+  const reviewingRelight = conversation.reviewDoc !== null;
   const removalArea = conversation.removalArea;
   const Speech = speechApi();
 
@@ -61,7 +62,7 @@ export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, on
 
   return (
     <div className="command-bar">
-      {!busy && onAreaTool && (conversation.pending || selectionDocId) && (
+      {!busy && !reviewingRelight && onAreaTool && (conversation.pending || selectionDocId) && (
         <div className="command-area" role="group" aria-label="Choose the area">
           {AREA_TOOLS.map(([tool, label]) => (
             <button key={tool} type="button" aria-pressed={areaTool === tool} onClick={() => onAreaTool(tool)}>
@@ -71,6 +72,15 @@ export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, on
           {!conversation.pending && selectionDocId && (
             <button type="button" onClick={() => conversation.clearSelection(selectionDocId)}>Clear area</button>
           )}
+        </div>
+      )}
+      {reviewingRelight && !busy && (
+        <div className="command-confirm" role="group" aria-label="Review Morning Relight">
+          <button type="button" className="primary" onClick={conversation.applyReview}>Apply Relight</button>
+          <button type="button" onClick={conversation.toggleReviewArea}>
+            {conversation.showingReviewArea ? 'Hide area' : 'Show area'}
+          </button>
+          <button type="button" onClick={conversation.cancelReview}>Cancel</button>
         </div>
       )}
       {conversation.askingGpu && !busy && (
@@ -125,7 +135,7 @@ export function CommandBar({ conversation, suggestions, areaTool, onAreaTool, on
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={selectionDocId && !conversation.pending ? 'Tap more, or "remove these"' : 'Describe your edit…'}
+          placeholder={selectionDocId && !conversation.pending && !reviewingRelight ? 'Tap more, or "remove these"' : 'Describe your edit…'}
           aria-label="Describe your edit"
           enterKeyHint="send"
         />

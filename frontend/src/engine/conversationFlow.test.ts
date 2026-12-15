@@ -117,6 +117,23 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('typed requests', () => {
+  it('prepares Morning Relight for review with the sky excluded', async () => {
+    objects({ sky: [found(10, 30)] });
+    const ctx = context();
+    const turn = await runCommand('Make this look like morning light, but keep the sky as is.', ctx);
+
+    expect(turn.kind).toBe('preview');
+    if (turn.kind !== 'preview') throw new Error('Expected a Morning Relight preview');
+    expect(turn.text).toContain('excluding sky');
+    expect(ctx.doc.aiOperations).toBeUndefined();
+    expect(ctx.doc.selection).toBeNull();
+    expect(ctx.doc.history).toHaveLength(0);
+    const [op] = turn.edit.ops;
+    expect(op.conversational?.presetName).toBe('Morning Light');
+    expect(op.maskData[SIZE * 4 + 20]).toBe(0);
+    expect(op.maskData[SIZE * 35 + 20]).toBe(255);
+  });
+
   it('edits only the left half of the sky, measured across the sky itself', async () => {
     objects({ sky: [found(10, 30)] });
     const turn = edit(await runCommand('brighten only the left half of the sky', context()));
