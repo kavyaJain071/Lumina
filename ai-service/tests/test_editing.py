@@ -190,6 +190,21 @@ def test_face_and_identity_prompts_are_refused():
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize("prompt", [
+    "a Picasso painting", "painting by Greg Rutkowski", "Greg Rutkowski style fantasy art",
+    "inspired by Beeple, in the manner of Jeff Koons", "anime by Makoto Shinkai",
+])
+def test_artist_style_prompts_are_refused(prompt):
+    image, mask = _make_test_scene()
+    response = client.post("/inpaint", json={
+        "imageBase64": _img_to_b64(image), "maskBase64": _mask_to_b64(mask),
+        "task": "restyle", "prompt": prompt,
+    })
+    assert response.status_code == 400
+    assert "artist" in response.json()["detail"]
+    assert validate_slm_plan({"operations": [{"operationType": "restyle", "prompt": prompt}]}) is None
+
+
 def test_model_plans_may_name_objects_but_not_change_faces():
     plan = validate_slm_plan({"operations": [
         {"operationType": "remove", "target": "Lamp!", "region": "entire_image"},

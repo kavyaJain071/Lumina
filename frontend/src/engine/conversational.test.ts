@@ -66,6 +66,26 @@ describe('Scoped Relight', () => {
     expect(allowed('Give the sky some oomph')).toBe(true);
   });
 
+  it.each([
+    'Turn this into a painting by Greg Rutkowski',
+    'Turn it into an anime by Makoto Shinkai',
+    'Turn it into a painting in the manner of Jeff Koons',
+    'Make it look like Beeple made it',
+    'Paint it in the style of Banksy',
+  ])('shows the artist policy notice for "%s"', (command) => {
+    const plan = planConversationalOperations(command);
+    expect(plan.operations).toEqual([]);
+    expect(plan.clarificationQuestion).toMatch(/named artist/);
+    expect(plan.allowSlmFallback ?? false).toBe(false);
+  });
+
+  it('still restyles by medium without an artist', () => {
+    expect(planConversationalOperations('Turn it into a sketch by hand').operations[0].generative?.prompt)
+      .toBe('sketch artwork of the same scene');
+    expect(planConversationalOperations('Make it an oil painting').operations[0].generative?.prompt)
+      .toBe('oil painting artwork of the same scene');
+  });
+
   it.each(['left', 'right'] as const)('defaults to +0.6 EV for the %s half of the sky', (side) => {
     const plan = planConversationalOperations(`Brighten only the ${side} half of the sky.`);
     expect(plan.operations[0].region).toEqual({

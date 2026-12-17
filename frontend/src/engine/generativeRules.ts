@@ -23,8 +23,11 @@ export function isLocalWatercolor(kind: GenerativeRequest['kind'], prompt: strin
   return kind === 'restyle' && /\bwater[ -]?colou?r\b/i.test(prompt);
 }
 
+// The artist names must match REFUSED_PROMPT in ai-service/app/services/slm_service.py.
 const NAMED_ARTIST =
-  /\bin the style of\s+(?!a\b|an\b|the\b)|\b(?:like|by)\s+(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|dali|dalí|ghibli|miyazaki|rembrandt|klimt)\b|\b(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|ghibli|miyazaki|klimt)\b/;
+  /\b(?:style|manner) of\s+(?!a\b|an\b|the\b)|\b(?:like|by)\s+(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|dali|dalí|ghibli|miyazaki|rembrandt|klimt)\b|\b(?:picasso|van gogh|monet|banksy|hockney|kusama|warhol|ghibli|miyazaki|klimt|murakami|koons|rutkowski|beeple|shinkai|artgerm)\b/;
+/** "a painting by <someone>" names whoever's style the person wants. */
+const BY_SOMEONE = /^\s+(?:art(?:work)?\s+|style\s+)?by\s+(?!a\b|an\b|the\b|hand\b)\w/;
 const IDENTITY = /\b(face|eyes?|nose|lips?|mouth|teeth|skin|hair|beard|age|smile|body|weight)\b/;
 const RESHAPE = /\b(slim(?:mer)?|thinner|fatter|younger|older|bigger|smaller|longer|shorter|reshape)\b/;
 /** Values that are ordinary adjustments, not new content. */
@@ -59,6 +62,7 @@ export function matchGenerativeRequest(command: string): GenerativeMatch | null 
 
   const style = text.match(STYLES);
   if (style && /\b(make|turn|convert|style|restyle|paint|render|transform|give)\b/.test(text)) {
+    if (BY_SOMEONE.test(text.slice(style.index! + style[0].length))) return { refusal: ARTIST_REFUSAL };
     return {
       request: { kind: 'restyle', prompt: `${style[1]} artwork of the same scene` },
       region: { type: 'global', target: 'entire_image' },

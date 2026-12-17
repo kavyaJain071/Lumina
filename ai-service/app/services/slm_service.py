@@ -82,7 +82,11 @@ LIGHT_DIRECTIONS = {
 # The same refusals as the app: no face or identity changes, no living artists' styles.
 REFUSED_PROMPT = re.compile(
     r"\b(face|eyes?|nose|lips?|mouth|teeth|skin|hair|beard|age|older|younger|smile|weight|nude|naked)\b"
-    r"|\bstyle of\b|\b(banksy|hockney|kusama|murakami|koons)\b",
+    r"|\b(?:style|manner) of\b"
+    r"|\b(?:painting|painted|art|artwork|drawing|drawn|illustration|sketch|anime|style)\s+by\s+(?!a\b|an\b|the\b|hand\b)\w"
+    # Must match NAMED_ARTIST in frontend/src/engine/generativeRules.ts.
+    r"|\b(picasso|van gogh|monet|banksy|hockney|kusama|warhol|dali|dalí|ghibli|miyazaki|rembrandt|klimt"
+    r"|murakami|koons|rutkowski|beeple|shinkai|artgerm)\b",
     re.IGNORECASE,
 )
 
