@@ -47,3 +47,4 @@ planning/*.md
 
 
 .playwright-mcp
+output/
