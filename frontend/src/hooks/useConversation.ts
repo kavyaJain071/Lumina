@@ -342,6 +342,15 @@ export function useConversation(options: Options) {
     [doc, setTabs]
   );
 
+  /** Records the edits made since the last history step, e.g. when a slider is let go. */
+  const commitChange = useCallback(
+    (label: string) => {
+      if (!doc) return;
+      setTabs((tabs) => tabs.map((t) => (t.id === doc.id ? pushHistory(t, label) : t)));
+    },
+    [doc, setTabs]
+  );
+
   const strengthen = useCallback(
     (opIds: string[], multiplier: number) => {
       for (const id of opIds) {
@@ -379,6 +388,7 @@ export function useConversation(options: Options) {
     cancel,
     undoEdit,
     changeEdit,
+    commitChange,
     strengthen,
   };
 }
