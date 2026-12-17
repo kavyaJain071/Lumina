@@ -237,6 +237,43 @@ describe('Phase 7 E2E Integration Workflows', () => {
     });
   });
 
+  it('BUG-011: chat Strength and tone slider edits undo and redo one release at a time and keep the Edit Card', () => {
+    withMockDocument(() => {
+      const setStrength = (d: DocumentTab, value: number): DocumentTab => ({
+        ...d,
+        aiOperations: d.aiOperations!.map((o) => ({ ...o, conversational: { ...o.conversational!, intensityScale: value } })),
+      });
+      const setWarmth = (d: DocumentTab, value: number): DocumentTab => ({
+        ...d,
+        aiOperations: d.aiOperations!.map((o) => ({
+          ...o,
+          conversational: { ...o.conversational!, adjustments: { ...o.conversational!.adjustments, temperature: value } },
+        })),
+      });
+
+      let doc = pushHistory(makeTestDoc([]), 'Initial');
+      doc = pushHistory({ ...doc, aiOperations: [makeConversationalOp()] }, 'Morning Light');
+      // A drag sends many live changes, then one history step when the slider is let go.
+      for (const value of [1.1, 1.3, 1.5]) doc = setStrength(doc, value);
+      doc = pushHistory(doc, 'Strength');
+      doc = pushHistory(setWarmth(doc, 30), 'Warmth');
+      const strengthOf = (d: DocumentTab) => d.aiOperations?.[0]?.conversational?.intensityScale;
+      const warmthOf = (d: DocumentTab) => d.aiOperations?.[0]?.conversational?.adjustments.temperature;
+
+      const undoWarmth = applyHistoryIndex(doc, doc.historyIndex - 1);
+      expect(undoWarmth.aiOperations).toHaveLength(1);
+      expect([strengthOf(undoWarmth), warmthOf(undoWarmth)]).toEqual([1.5, 18]);
+      const undoStrength = applyHistoryIndex(undoWarmth, undoWarmth.historyIndex - 1);
+      expect(undoStrength.aiOperations).toHaveLength(1);
+      expect(undoStrength.aiOperations![0].id).toBe('conv-1');
+      expect(strengthOf(undoStrength)).toBe(1);
+      const redoStrength = applyHistoryIndex(undoStrength, undoStrength.historyIndex + 1);
+      expect(strengthOf(redoStrength)).toBe(1.5);
+      const redoWarmth = applyHistoryIndex(redoStrength, redoStrength.historyIndex + 1);
+      expect([strengthOf(redoWarmth), warmthOf(redoWarmth)]).toEqual([1.5, 30]);
+    });
+  });
+
   it('Workflow B: Selection mask refinement (add/subtract brush) + Smart Remove state signature', () => {
     const rectMask = createRectMask(40, 40, 10, 10, 12, 12);
     let sel = paintSelectionDab(

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Conversation } from '../../hooks/useConversation';
 import { AiEditOperation, BasicAdjustments, ConversationalSubOperation, DocumentTab } from '../../engine/types';
 
@@ -20,7 +20,15 @@ function Slider(props: {
   max: number;
   step: number;
   onChange: (value: number) => void;
+  onCommit: (label: string) => void;
 }) {
+  // Moving the slider previews live; letting go records one history step.
+  const changed = useRef(false);
+  const commit = () => {
+    if (!changed.current) return;
+    changed.current = false;
+    props.onCommit(props.label);
+  };
   return (
     <label className="chat-slider">
       <span>{props.label}</span>
@@ -30,7 +38,13 @@ function Slider(props: {
         max={props.max}
         step={props.step}
         value={props.value}
-        onChange={(e) => props.onChange(Number(e.target.value))}
+        onChange={(e) => {
+          changed.current = true;
+          props.onChange(Number(e.target.value));
+        }}
+        onPointerUp={commit}
+        onKeyUp={commit}
+        onBlur={commit}
       />
       <output>{props.step < 1 ? props.value.toFixed(2) : Math.round(props.value)}</output>
     </label>
@@ -70,6 +84,7 @@ function ToneSliders({ op, conversation }: { op: AiEditOperation; conversation: 
             conversational: { ...current.conversational!, intensityScale: value / 100 },
           }))
         }
+        onCommit={conversation.commitChange}
       />
       {meta.subOperations?.map((sub) => (
         <fieldset key={sub.id} className="chat-part">
@@ -77,7 +92,9 @@ function ToneSliders({ op, conversation }: { op: AiEditOperation; conversation: 
           {(Object.keys(sub.adjustments) as (keyof BasicAdjustments)[]).map((key) => {
             const slider = SLIDERS[key];
             return slider ? (
-              <Slider key={key} {...slider} value={sub.adjustments[key]!} onChange={(v) => setSetting(sub, key, v)} />
+              <Slider key={key} {...slider} value={sub.adjustments[key]!} onChange={(v) => setSetting(sub, key, v)}
+                onCommit={conversation.commitChange}
+              />
             ) : null;
           })}
         </fieldset>
@@ -127,6 +144,7 @@ export function EditResult({ opIds, doc, conversation, onShowArea }: Props) {
               step={1}
               value={(op.opacity ?? 1) * 100}
               onChange={(value) => conversation.changeEdit(op.id, (current) => ({ ...current, opacity: value / 100 }))}
+              onCommit={conversation.commitChange}
             />
           )
         )}
